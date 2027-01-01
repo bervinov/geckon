@@ -1,7 +1,8 @@
 # How to help
 
 Bug reports with a small example are the most useful thing. Before a large change open an issue first, so that we agree
-on the idea before you spend your time.
+on the idea before you spend your time. Looking for something small? Start with
+[one of these](https://github.com/bervinov/geckon/contribute).
 
 ## Build
 

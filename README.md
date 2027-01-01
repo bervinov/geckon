@@ -145,7 +145,8 @@ So please do not take anything here on trust. You can repeat about 480 checks in
 
 ## Help is welcome
 
-- **Try it on your Mac and [tell us](https://github.com/bervinov/geckon/issues/new/choose) how it went.** This helps most: another chip, 8 GB of memory, your own projects.
+- **Try it on your Mac and [add it to the list](https://github.com/bervinov/geckon/issues/1).** This helps most: another chip, 8 GB of memory, your own projects. If something broke, [report it](https://github.com/bervinov/geckon/issues/new/choose).
+- **Take a [small task](https://github.com/bervinov/geckon/contribute).** Most of them need no knowledge of the code.
 - **Correct a translation**, or add your language to [docs/i18n](docs/i18n).
 - **Build it and change something.** [CONTRIBUTING.md](CONTRIBUTING.md) says how, and where things are.
 
