@@ -127,7 +127,7 @@ A request to a published port and back takes 31.3 µs, and 27.2 µs on the Mac i
 - Images, containers and volumes together take up to 64 GB. You can [raise](docs/settings.md#settings) this limit, but not lower it again.
 - Do not write to one SQLite database in a Mac folder from a container and from the Mac at the same time: it can be [damaged](docs/files.md#one-file-two-sides).
 - geckon cannot recognize a timer hidden inside your own program. Keep such a project awake with the label `geckon.sleep: "off"`.
-- So far we have tried sleep only on projects that we put together ourselves. If yours does not fall asleep, or does not wake up the way it was, please tell us.
+- So far we have tried sleep only on projects that we put together ourselves, [Supabase and DDEV](docs/moving.md#tools-that-start-containers-themselves) among them. If yours does not fall asleep, or does not wake up the way it was, please tell us.
 
 [All limits, with details and what to do about them](docs/limits.md).
 

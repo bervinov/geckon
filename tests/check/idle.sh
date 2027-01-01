@@ -9,8 +9,19 @@ idle_group() {
     docker run -d --init --name nested --privileged -p 28322:80 alpine sh -c '
         mkdir /sys/fs/cgroup/init
         for one in $(cat /sys/fs/cgroup/cgroup.procs); do echo $one >/sys/fs/cgroup/init/cgroup.procs; done; while :; do :; done' >/dev/null
-    docker run -d --name puma -p 28321:80 node:22-alpine \
-        node -e 'process.title = "puma: cluster worker 0: 7 [shop]"; setInterval(() => {}, 1e9)' >/dev/null
+    # As under Ruby, the name of the program and its command line differ.
+    docker run -d --name puma -p 28321:80 node:22-alpine node -e '
+        const title = { argv0: "puma: cluster worker 0: 7 [shop]" }
+        require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], title)' >/dev/null
+
+    # PostgreSQL with pg_cron, which Supabase always has. $3: how many jobs the database says there are.
+    base_with_jobs() {
+        docker run -d --name "$1" -p "$2:80" node:22-alpine sh -c "
+            printf '#!/bin/sh\necho $3\n' >/usr/local/bin/psql; chmod +x /usr/local/bin/psql
+            exec node -e 'process.title = \"postgres: main: pg_cron launcher\"; setInterval(() => {}, 1e9)'"
+    } >/dev/null
+    base_with_jobs planned 28323 2
+    base_with_jobs unplanned 28324 0
     python3 "$TESTS/nap.py" hold 28390 &
     local hold=$!
     wait_for listens 28390
@@ -19,6 +30,8 @@ idle_group() {
     docker run -di --init --name office -p 28314:80 alpine sh -c 'while :; do nc host.docker.internal 28390; sleep 1; done' >/dev/null
     docker run -d --name checked --health-cmd 'sleep 3' --health-interval 1s -p 28315:80 nginx:alpine >/dev/null
     docker run -d --name tab -p 28316:80 -v "$TESTS/tab.js:/tab.js:ro" node:22-alpine node /tab.js >/dev/null
+    docker run -d --init --name served -p 28325:80 alpine sleep 999 >/dev/null
+    docker exec -d served nc -lk -p 80 -e echo served # DDEV starts a web server this way
     docker run -dit --name shell -p 28317:80 alpine >/dev/null
     docker run -d --name patient -p 28318:6379 redis:7-alpine >/dev/null
     docker run -d --name base -p 28319:6379 redis:7-alpine >/dev/null
@@ -31,7 +44,7 @@ idle_group() {
     talks="$talks $!"
     python3 "$TESTS/nap.py" long 28318 >"$WORK/long" 2>&1 &
     talks="$talks $!"
-    for name in bot busy nested worker pinned cron puma office; do
+    for name in bot busy nested worker pinned cron puma planned office; do
         for _ in $(seq 20); do
             state $name | grep -q 'stays awake' && break
             sleep 1
@@ -49,13 +62,16 @@ idle_group() {
         "fast 0"
 
     for _ in $(seq 40); do
-        state checked | grep -q asleep && state base+linked | grep -q asleep && break
+        [ "$(for name in checked served unplanned base+linked; do state $name; done | grep -c asleep)" = 4 ] && break
         sleep 1
     done
     same "a healthcheck lets it sleep" "$(state checked | grep -c asleep)" 1
+    same "and so does a program started with docker exec -d" \
+        "$(state served | grep -c asleep) $(nc -w 9 localhost 28325 </dev/null)" "1 served"
+    same "and a scheduler inside PostgreSQL that has no jobs" "$(state unplanned | grep -c asleep)" 1
     same "a container with --link wakes up together with its database" \
-        "$(docker inspect -f '{{.State.Paused}}' base) $(nc -w 9 localhost 28320 </dev/null | tr -d '\r')" \
-        "true +PONG"
+        "$(paused base) $(nc -w 9 localhost 28320 </dev/null | tr -d '\r')" \
+        "1 +PONG"
 
     kill $hold
 }

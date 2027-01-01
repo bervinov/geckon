@@ -142,7 +142,7 @@ impl Conversation {
         while length > 0 {
             // After attach and exec these are not for us: a container can have its own Docker, and they are for it.
             let chunk = &buffer[..length];
-            match (!raw).then(|| shortcuts.answer(chunk, client, &self.projects)).flatten() {
+            match (!raw).then(|| shortcuts.answer(chunk, client, &self.projects).or_else(|| self.describe(chunk, client))).flatten() {
                 Some(true) => {
                     length = receive(client, buffer, false)?;
                     continue;
@@ -172,6 +172,17 @@ impl Conversation {
             length = receive(client, buffer, talk)?;
         }
         guest.shutdown(Shutdown::Write)
+    }
+
+    /// Answers what a sleeping container is like (see src/projects/portrait.rs). None: this is for Docker, or the request is
+    /// going to wake somebody first. Some(false): the client has left or has nothing more to ask.
+    fn describe(&self, request: &[u8], client: &mut Socket) -> Option<bool> {
+        let (method, path) = target(request).filter(|_| request.ends_with(b"\r\n\r\n"))?;
+        let text = mentioned(method, path, &self.projects).map_or_else(|| self.projects.portrait(method, path), |_| None)?;
+        let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}", text.len());
+        let mut lines = request.split(|&byte| byte == b'\n').map(|line| line.trim_ascii());
+        let last = lines.any(|line| line.ends_with(b" HTTP/1.0") || line.eq_ignore_ascii_case(b"connection: close"));
+        Some(client.write_all(answer.as_bytes()).is_ok() && !last)
     }
 
     /// A new request has begun. Remembers what the answer will have and where everything after the request goes.
@@ -481,7 +492,7 @@ mod tests {
         let known = projects.clone();
         spawn(move || _ = handle(Socket(near), Socket(far), &known, &String::new, &shortcuts));
         // It is the same connection: the first request does not wake, the second does.
-        for (method, path, wakes) in [("GET", "/v1.47/containers/web/json", false), ("POST", "/v1.47/containers/web/exec", true)] {
+        for (method, path, wakes) in [("GET", "/v1.47/containers/web/top", false), ("POST", "/v1.47/containers/web/exec", true)] {
             for piece in [method, " ", path, " HTTP/1.1\r\nHost: docker\r\n", "\r\n"] {
                 client.write_all(piece.as_bytes()).unwrap();
                 sleep(Duration::from_millis(20));
@@ -491,6 +502,25 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&got[..length]), format!("{method} {path} HTTP/1.1\r\nHost: docker\r\n\r\n"));
             assert_eq!(projects.recovering(), wakes, "{path}");
         }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn docker_inspect_does_not_wake_the_project() {
+        let (folder, shortcuts, projects, id) = asleep("inspect");
+        let ((mut client, near), (far, guest)) = (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
+        let known = projects.clone();
+        spawn(move || _ = handle(Socket(near), Socket(far), &known, &String::new, &shortcuts));
+        let info = format!(r#"{{"ContainerID":"{id}","State":{{"Health":{{"Status":"healthy"}}}}}}"#);
+        let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{info}", info.len());
+        for header in ["", "", "Connection: close\r\n"] {
+            write!(client, "GET /v1.47/containers/web/json HTTP/1.1\r\nHost: docker\r\n{header}\r\n").unwrap();
+            let mut got = vec![0; answer.len()];
+            client.read_exact(&mut got).unwrap();
+            assert_eq!(String::from_utf8(got).unwrap(), answer);
+        }
+        assert_eq!((&guest).read(&mut [0; 9]).unwrap(), 0, "the client has asked to close the connection");
+        assert!(sleeps(&projects));
         fs::remove_dir_all(folder).unwrap();
     }
 

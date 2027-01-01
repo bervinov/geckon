@@ -163,17 +163,18 @@ As long as kqueue watches a deleted file, macOS does not wipe it off the drive. 
 
 ## A docker command
 
-The service takes the connection and passes it on to `dockerd` (`docker.rs`). On the way it does seven things:
+The service takes the connection and passes it on to `dockerd` (`docker.rs`). On the way it does eight things:
 
 - it remembers which containers were addressed, and wakes those that sleep;
 - it answers a repeated `docker ps` itself if nothing has changed since the last time (`list.rs`). The setting `quick_ps=off` turns this off;
 - it answers `docker stats --no-stream` in 0.2 seconds: that is the time between two measurements that `dockerd` itself takes (`stats.rs`). The setting `quick_stats=off` turns this off;
 - it sends a big log in pieces and not line by line (`logs.rs`);
+- it describes a sleeping container as it was before the sleep. To Docker it is paused and unhealthy, and DDEV and the Supabase CLI would take it for a broken one (`projects/portrait.rs`);
 - after a sleep Docker calls a container unhealthy until its next healthcheck, and `docker compose up` refuses to start what depends on it. If the container fell asleep healthy, the service answers `healthy` until that check (`mend`);
 - for `docker cp` it asks Docker not to compress the files: within one Mac that only costs time (`plain`);
 - at `docker exec -it` and `docker attach` it steps aside: it hands the virtual machine the socket itself, and from then on what you type goes without anybody in between.
 
-The service answers itself only if it has recognized the whole request. If there is anything unusual in it, such as an unknown header, Docker answers.
+Lists, numbers and logs come from the service only if it has recognized the whole request. If there is anything unusual in it, such as an unknown header, Docker answers.
 
 The container itself is created by a program that containerd calls. Usually it is runc. In its place we have a small [runc.c](../guest/modules/runc.c). It gives an ordinary container to crun, which does the same faster, and a special one (`--privileged`, processes shared with Linux, users of its own, hooks) to the real runc. If crun could not create a container, runc does. The errors of crun it puts into the words of runc: Docker looks for them to tell the codes 126 and 127. The setting `crun=off` turns this off.
 
@@ -213,7 +214,7 @@ A program that fills its memory in a row gets it in pieces of up to 256 KB. More
 | `src/home.rs` | the folder `~/.geckon` and what is in it |
 | `src/docker.rs`, `shortcuts.rs`, `list.rs`, `logs.rs`, `stats.rs` | the Docker socket and quick answers |
 | `src/running.rs` | which containers are running: first subscribe to the events, then ask for the list |
-| `src/projects.rs`, `projects/`, `idle.rs` | falling asleep and waking up: who sleeps together (`group.rs`), whom nobody has used for a while (`watch.rs`), how a container is stopped (`leaving.rs`, `farewell.rs`), what `geckon sleep` and `geckon wake` do (`command.rs`) |
+| `src/projects.rs`, `projects/`, `idle.rs` | falling asleep and waking up: who sleeps together (`group.rs`), whom nobody has used for a while (`watch.rs`), how a container is stopped (`leaving.rs`, `farewell.rs`), how a sleeping one is described (`portrait.rs`), what `geckon sleep` and `geckon wake` do (`command.rs`) |
 | `src/ports.rs`, `names.rs`, `lan.rs` | ports on the Mac, `*.localhost` addresses, the local network |
 | `src/sites.rs`, `talk.rs` | which address leads to which container, and requests and answers of HTTP as far as we look into them |
 | `src/https.rs`, `der.rs`, `names/secure.rs` | the certificate authority, how a certificate is written, and clients that come by https |

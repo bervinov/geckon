@@ -138,8 +138,8 @@ impl List {
         let look = self.look()?;
         let kept = lock(&self.kept).get(path).cloned();
         if let Some(kept) = kept.filter(|kept| kept.mark == look.mark) {
-            if let Some(answer) = self.again(&kept, look.clock) {
-                return Some(client.write_all(answer.as_bytes()).is_ok());
+            if let Some((head, body)) = self.again(&kept, look.clock) {
+                return Some(client.write_all(whole(&head, &projects.portray(body)).as_bytes()).is_ok());
             }
             lock(&self.kept).remove(path); // or every docker ps would wait for a busy container again
         }
@@ -148,7 +148,7 @@ impl List {
             return None;
         }
         let (list, path) = (self.clone(), path.to_string());
-        let heard = client.write_all(whole(&head, &body).as_bytes()).is_ok();
+        let heard = client.write_all(whole(&head, &projects.portray(body.clone())).as_bytes()).is_ok();
         spawn(move || _ = list.keep(path, &look, &body));
         Some(heard)
     }
@@ -168,7 +168,7 @@ impl List {
     }
 
     /// The last answer with the new time, if dockerd answers and the health of the containers is the same.
-    fn again(&self, kept: &Kept, clock: i64) -> Option<String> {
+    fn again(&self, kept: &Kept, clock: i64) -> Option<(String, String)> {
         let mut answers = self.question(kept.question.as_bytes(), kept.live.len())?;
         let (head, _) = answers.next()?;
         if !kept.live.iter().zip(answers).all(|(live, (_, info))| live.same(&info, clock)) {
@@ -176,7 +176,7 @@ impl List {
         }
         let mut body: String = kept.parts.iter().flat_map(|(before, status)| [before.clone(), status.at(clock)]).collect();
         body += &kept.rest;
-        Some(whole(&head, &body))
+        Some((head, body))
     }
 
     /// The answers to the empty list and to the questions about health. While a container is busy (docker cp, docker start),

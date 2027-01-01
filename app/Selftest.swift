@@ -144,7 +144,8 @@ enum Selftest {
         same(look("running", "Up 1 hour (unhealthy)"), "unhealthy true")
         same(look("running", "Up 5 seconds (health: starting)"), "starting false")
         // Docker has already told about it, and geckon has not yet.
-        same(["running", "restarting", "paused", "exited", "created"].map { item($0, "")?.mood }, [.running, .running, .asleep, .stopped, .stopped])
+        same(["running", "restarting", "exited", "created"].map { item($0, "")?.mood }, [.running, .running, .stopped, .stopped])
+        same(["running", "paused"].map { item($0, "Up 3 hours (Paused)")?.mood }, [.asleep, .asleep])
     }
 
     private static func order() {

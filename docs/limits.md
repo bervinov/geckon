@@ -70,6 +70,7 @@ How `geckon stop` stops projects that are asleep: [if you stop a sleeping projec
 ## Sleep
 
 - A request from another container straight to its internal address does not wake a sleeping project.
+- Projects behind one common web server sleep and wake together, for example [all sites of DDEV](moving.md#tools-that-start-containers-themselves).
 - geckon cannot recognize a timer hidden inside your own program, or a job that a queue should start an hour from now: use the [label](sleep.md#labels).
 - While a container on the `host` network is running, [nothing falls asleep on its own](sleep.md#containers-that-keep-other-projects-awake).
 - The memory of a sleeping project is stored in `~/.geckon` and is not encrypted by geckon. FileVault covers it if you have it on.

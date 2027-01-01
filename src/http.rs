@@ -153,8 +153,9 @@ pub fn open(socket: &Path, method: &str, path: &str, body: &str) -> Result<BufRe
 pub fn wait(socket: &Path, method: &str, path: &str, body: &str, limit: Duration) -> Result<BufReader<Socket>> {
     let mut stream = Socket(connect(socket)?);
     stream.set_read_timeout(Some(limit))?;
+    let kind = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" }; // Docker refuses a body without it
     // In one write: every write is a separate packet in Linux.
-    let request = format!("{method} {path} HTTP/1.0\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let request = format!("{method} {path} HTTP/1.0\r\n{kind}Content-Length: {}\r\n\r\n{body}", body.len());
     stream.write_all(request.as_bytes())?;
 
     let mut answer = BufReader::new(stream);
@@ -188,6 +189,18 @@ pub fn each(list: &Value) -> impl Iterator<Item = &Value> {
 pub fn encode(text: &str) -> String {
     let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte);
     text.bytes().map(|byte| if plain(byte) { char::from(byte).to_string() } else { format!("%{byte:02X}") }).collect()
+}
+
+/// The opposite. Many put a plus in the place of a space.
+pub fn decode(text: &str) -> Option<String> {
+    let plain = |part: &str| part.replace('+', " ").into_bytes();
+    let mut parts = text.split('%');
+    let mut bytes = plain(parts.next()?);
+    for part in parts {
+        bytes.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
+        bytes.extend(plain(&part[2..]));
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// `change` sees every piece before it is passed on and may correct it. Returns false if nobody is left to receive.

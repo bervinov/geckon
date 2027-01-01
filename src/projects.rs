@@ -21,7 +21,7 @@ use crate::{
     helper::{Helper, control},
     home::Home,
     http,
-    idle::{Look, kills_sleepers, on_schedule, works_alone},
+    idle::{Look, kills_sleepers, on_schedule, pg_cron, works_alone},
     net::GATEWAY,
     system::{PLACE, full, tight},
     text::note,
@@ -33,6 +33,7 @@ mod command;
 mod farewell;
 mod group;
 mod leaving;
+mod portrait;
 pub mod report;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;

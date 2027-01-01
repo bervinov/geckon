@@ -71,6 +71,26 @@ export DOCKER_HOST=unix://$HOME/.geckon/docker.sock
 
   If the answer mentions `OrbStack.app`, run `geckon use` once more and open a new window.
 
+## Tools that start containers themselves
+
+On 2 January 2027 we went through a day of work with three of them, on small projects of our own:
+
+| Tool | What we did with it |
+|---|---|
+| Supabase CLI 3.8.0 | tables with access rules, sign-up, live updates, files, an Edge Function, Studio and mail; then migrations, `db reset`, `db diff`, types and database tests |
+| DDEV 1.25.6 | two WordPress sites, one with Mutagen and one without: `ddev exec`, `mysql` and `wp`, edits on both sides, export and import, snapshots, mail, Xdebug |
+| Testcontainers 12.2.4 for Node.js | PostgreSQL, Redis, networks, builds, Compose, a port of the Mac, ten databases at once, containers that wait for the next run |
+
+All of this works, and after `geckon use` all three find geckon by themselves. What is different:
+
+- **DDEV: all sites sleep and wake together,** because they stand behind one router. While they sleep, `ddev` commands work as usual.
+- **DDEV after `geckon stop`:** its containers stay stopped, they have no `restart` rule. Run `ddev start`.
+- **DDEV without Mutagen** (`ddev config --performance-mode=none`) was as quick here as with it: 21-22 ms for the main page of WordPress against 22-24 ms. An edit is then on the other side at once. With Mutagen, an edit does not wake a sleeping site, but the next request or command does, and brings the edit with it.
+- **Supabase after `geckon stop`:** everything comes back by itself except Edge Functions. Run `supabase stop && supabase start`.
+- **Supabase with jobs in `pg_cron`** does not fall asleep: nobody would run them. Without jobs it does.
+
+geckon 0.3.0 runs all three too, but there Supabase and DDEV fall asleep only after `geckon sleep`, and Testcontainers needs the line with `DOCKER_HOST` [from above](#what-works-as-usual). The next version changes that.
+
 ## What we have tried
 
 Besides the automatic checks, we worked with 11 small projects that we put together ourselves from real tools: Next.js, Vite, webpack, nodemon, tsx, Vitest, Jest, nginx, PostgreSQL, git and a Compose file with nine services. This work turned up 13 bugs and incompatibilities. With them fixed, nine of the projects run without any problems. The other two:

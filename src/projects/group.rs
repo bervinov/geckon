@@ -226,16 +226,25 @@ fn meddlers(list: &Value) -> Vec<Meddler> {
     let all = || list.as_array().into_iter().flatten();
     let socket =
         |mount: &Value| mount["Source"].as_str().is_some_and(|path| path.ends_with("/docker.sock") || path == "/run" || path == "/var/run");
-    // The socket may belong not to the container itself but to a go-between like docker-socket-proxy.
-    let watched = all().any(|container| container["Mounts"].as_array().into_iter().flatten().any(socket));
-    let judge = |image: &str| watched && ["traefik", "autoheal", "deunhealth", "sablier"].iter().any(|known| image.contains(known));
+    let holders: Vec<&Value> = all().filter(|one| one["Mounts"].as_array().into_iter().flatten().any(socket)).collect();
+    // The socket may belong not to the container itself but to a go-between in its network like docker-socket-proxy. A
+    // neighbor in another network is of no use: Traefik of DDEV does not see Docker even if Portainer runs next to it.
+    let shared =
+        |one: &Value| matches!(one["HostConfig"]["NetworkMode"].as_str(), Some(mode) if mode == "host" || mode.starts_with("container:"));
+    let near = |one: &Value, other: &Value| {
+        one["Id"] == other["Id"] || shared(one) || shared(other) || networks(one).any(|(_, id)| networks(other).any(|(_, same)| same == id))
+    };
+    let judge = |one: &Value| {
+        let known = |image: &str| ["traefik", "autoheal", "deunhealth", "sablier"].iter().any(|known| image.contains(known));
+        one["Image"].as_str().is_some_and(known) && holders.iter().any(|holder| near(one, holder))
+    };
     all()
         .filter(|container| container["Labels"]["geckon.sleep"] != "on")
         .filter_map(|container| {
             // On a server we notice whoever comes to a sleeping container, wherever they come from (see src/server/knock.rs).
             let host = cfg!(target_os = "macos") && container["HostConfig"]["NetworkMode"] == "host";
             let id = container["Id"].as_str().unwrap_or_default().into();
-            (host || container["Image"].as_str().is_some_and(judge)).then(|| Meddler { id, name: container_name(container), host })
+            (host || judge(container)).then(|| Meddler { id, name: container_name(container), host })
         })
         .collect()
 }

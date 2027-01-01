@@ -48,6 +48,7 @@ pub fn on(home: &Home, path: bool) -> Result {
         println!("docker now works with geckon in every window. To switch back to {before}: geckon use off");
     }
     bundle::link()?;
+    lay(home);
     let set = OVERRIDES.into_iter().filter(|name| env::var(name).is_ok_and(|value| value != address(home) && value != NAME));
     if path {
         return shell::show(home, &set.collect::<Vec<_>>());
@@ -65,6 +66,7 @@ pub fn on(home: &Home, path: bool) -> Result {
 }
 
 pub fn off(home: &Home) -> Result {
+    lift(home);
     let now = docker(&["context", "show"])?;
     if now != NAME {
         println!("docker works with {now}, not with geckon");
@@ -80,6 +82,7 @@ pub fn off(home: &Home) -> Result {
 
 /// Removes the context completely if it is ours.
 pub fn remove(home: &Home) -> Result {
+    lift(home);
     if destination().is_some_and(|host| host == address(home)) {
         if docker(&["context", "show"])? == NAME {
             off(home)?;
@@ -132,6 +135,25 @@ fn previous(home: &Home) -> PathBuf {
 /// Where the geckon context leads, if there is one.
 fn destination() -> Option<String> {
     docker(&["context", "inspect", NAME, "--format", "{{.Endpoints.docker.Host}}"]).ok()
+}
+
+/// Docker Desktop keeps its socket here. Programs that know nothing about contexts, such as Testcontainers for Node, look for it.
+fn usual() -> Option<PathBuf> {
+    Some(env::home_dir()?.join(".docker/run/docker.sock"))
+}
+
+/// Puts a link to our socket there, unless the place is taken. This is an extra: if it fails, geckon use is still of use.
+fn lay(home: &Home) {
+    let free = |link: &PathBuf| fs::symlink_metadata(link).map_or(true, |there| there.is_symlink() && !link.exists());
+    if let Some(link) = usual().filter(free) {
+        let _ = client::put(&home.docker(), &link);
+    }
+}
+
+fn lift(home: &Home) {
+    if let Some(link) = usual().filter(|link| fs::read_link(link).is_ok_and(|socket| socket == home.docker())) {
+        let _ = fs::remove_file(&link).and_then(|()| link.ancestors().skip(1).take(2).try_for_each(fs::remove_dir)); // if empty
+    }
 }
 
 fn exists(context: &str) -> bool {

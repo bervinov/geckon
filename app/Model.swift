@@ -70,6 +70,11 @@ struct Listed: Decodable, Equatable {
     /// The name of the service, and a number for its second copy and later ones.
     var service: String? { label("service").map { $0 + (label("container-number").flatMap { $0 == "1" ? nil : " \($0)" } ?? "") } }
     func label(_ name: String) -> String? { Labels?["com.docker.compose." + name] }
+    /// geckon tells programs that a sleeping container is running (src/projects/portrait.rs). Only the text for people says it all.
+    var mood: Mood {
+        if Status?.hasSuffix("(Paused)") == true { return .asleep }
+        return switch State { case "running", "restarting": .running; default: .stopped }
+    }
 
     static func read(_ answer: Data) -> [Listed]? { try? JSONDecoder().decode([Listed].self, from: answer) }
 }
@@ -179,7 +184,7 @@ func geckonItems(_ status: Status, before: Status?, _ listed: [Listed]) -> [Item
     // One-time commands of docker compose run stay in Docker's list forever, but they are not part of the project.
     for listed in listed where !shown.contains(listed.Id) && listed.label("oneoff") != "True" {
         // Running, but unknown to geckon yet: it has just started, or the background process is of the old version.
-        let mood: Mood = switch listed.State { case "running", "restarting": .running; case "paused": .asleep; default: .stopped }
+        let mood = listed.mood
         var box = Box(id: listed.Id, name: listed.name, short: listed.name, image: "", mood: mood)
         describe(&box, listed)
         let owner = listed.project ?? listed.name, compose = listed.project != nil

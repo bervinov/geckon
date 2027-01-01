@@ -85,6 +85,9 @@ same "use" \
     "0 geckon unix://$data/docker.sock"
 same "use says how to switch back" "$(says 'To switch back to other: geckon use off')" 1
 
+usual=$HOME/.docker/run/docker.sock # Testcontainers looks for Docker here
+same "use puts a link where programs look for a socket" "$(readlink "$usual")" "$data/docker.sock"
+
 run use
 same "use for the second time" "$? $(says 'already works with geckon') $(cat "$data/docker-context")" "0 1 other"
 
@@ -92,10 +95,20 @@ DOCKER_HOST=unix:///x.sock run use
 same "DOCKER_HOST gets in the way" "$? $(says 'unset DOCKER_HOST')" "0 1"
 
 run use off
-same "use off" "$? $(docker context show)" "0 other"
+same "use off" "$? $(docker context show) $([ -e "$HOME/.docker" ] || echo gone)" "0 other gone"
 
 run use off
 same "use off for the second time" "$? $(says 'works with other, not with geckon') $(docker context show)" "0 1 other"
+
+mkdir -p "${usual%/*}" && ln -s "$work/gone.sock" "$usual"
+run use
+left=$(readlink "$usual")
+ln -sf "$work/offer" "$usual"
+run use
+run use off
+same "a link that leads nowhere is replaced, the socket of another Docker is left alone" \
+    "$left $(readlink "$usual")" "$data/docker.sock $work/offer"
+rm -r "$HOME/.docker"
 
 run use
 docker context rm other >/dev/null

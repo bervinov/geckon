@@ -46,7 +46,7 @@ impl Look {
 }
 
 /// Whether the program works on a schedule: crond, celery beat, artisan schedule:work, airflow scheduler.
-/// Good for container names too: app-scheduler-1.
+/// Good for container names too: app-scheduler-1. About PostgreSQL see pg_cron.
 pub fn on_schedule(command: &str) -> bool {
     const WORDS: [&str; 14] = [
         "cron", "crond", "crontab", "anacron", "supercronic", "ofelia", "dkron", "beat", "celerybeat", "clockwork", "schedule",
@@ -56,7 +56,20 @@ pub fn on_schedule(command: &str) -> bool {
         let name = word.rsplit('/').next().unwrap_or(word);
         name.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| WORDS.contains(&part))
     };
-    command.split_whitespace().any(known) || command.contains("celery") && command.split_whitespace().any(|word| word == "-B")
+    let celery = || command.contains("celery") && command.split_whitespace().any(|word| word == "-B");
+    !postgres(command) && (command.split_whitespace().any(known) || celery())
+}
+
+/// PostgreSQL or one of its processes: "/usr/lib/postgresql/17/bin/postgres -D /data", "postgres: main: walwriter".
+fn postgres(command: &str) -> bool {
+    let program = command.split_whitespace().next().unwrap_or_default();
+    program.rsplit('/').next() == Some("postgres") || program == "postgres:"
+}
+
+/// The scheduler inside PostgreSQL. Supabase starts it in every project, and most have no jobs for it. Only the database
+/// knows that (see planned in src/projects/watch.rs).
+pub fn pg_cron(command: &str) -> bool {
+    postgres(command) && command.contains("pg_cron")
 }
 
 /// Puma with several workers kills those that gave no sign for a minute, even if they gave it right after waking:
@@ -120,10 +133,13 @@ mod tests {
                 &format!("{pid} (a b) c) S {parent} 3 4 5 6 7 8 9 10 11 {spent} 1 1 1 16 17 18 19 {born} 0 0\n"),
             );
         };
-        group("plain", "10\n11\n12\n", 990_000_000);
+        put("proc/uptime", "200.05 90.00\n");
+        group("plain", "10\n11\n12\n13\n14\n", 990_000_000);
         program(10, 1, 100, 5);
         program(11, 10, 20, 6);
-        program(12, 1, 5000, 7); // a healthcheck: Docker started it next to the main program
+        program(12, 1, 5000, 19_000); // a healthcheck: Docker has just started it next to the main program
+        program(13, 1, 300, 7); // started the same way long ago, with docker exec
+        program(14, 13, 40, 19_500);
         group("docker-inside", "", 12_345_678); // the programs are in groups further down
 
         let script = include_str!("../guest/initrd/rootfs/geckon-ctl");
@@ -135,7 +151,8 @@ mod tests {
         let answer = std::process::Command::new("/bin/sh").args(["-c", &script]).stdin(ask).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&answer.stderr), "");
         let usage = Look::parse(&String::from_utf8(answer.stdout).unwrap()).unwrap().usage;
-        assert_eq!(usage["plain"], [126, 8000, 4096], "a healthcheck does not count as work");
+        // A healthcheck does not count as work, and docker exec only since its third minute: 138 is 2/5 of 303 + 43.
+        assert_eq!(usage["plain"], [103 + 23 + 138, 8000, 4096]);
         assert_eq!(usage["docker-inside"], [1234, 8000, 4096]);
         assert_eq!(usage["gone"], [0; 3]);
         fs::remove_dir_all(&root).unwrap();
@@ -153,7 +170,6 @@ mod tests {
             "/usr/bin/python3 /usr/local/bin/airflow scheduler",
             "/usr/local/bin/supercronic /etc/crontab",
             "solid-queue-scheduler(1.1.0): scheduling clear_finished_jobs",
-            "postgres: pg_cron launcher ",
             "node dist/scheduler.js",
             "shop-scheduler-1",
             "app-cron-1",
@@ -164,6 +180,8 @@ mod tests {
             "nginx: master process nginx -g daemon off;",
             "postgres: TimescaleDB Background Worker Scheduler",
             "postgres: autovacuum launcher ",
+            "postgres: pg_cron launcher ",
+            "/usr/local/bin/postgres -c shared_preload_libraries=pg_cron",
             "/usr/local/bin/python /usr/local/bin/celery -A tasks worker -l info",
             "sidekiq 7.3.0 app [0 of 5 busy]",
             "php artisan queue:work --tries=3",
@@ -176,6 +194,9 @@ mod tests {
         ] {
             assert!(!on_schedule(command), "{command}");
         }
+        assert!(pg_cron("postgres: main: pg_cron launcher "));
+        assert!(pg_cron("/usr/local/bin/postgres -c shared_preload_libraries=pg_cron"));
+        assert!(!pg_cron("postgres: main: walwriter ") && !pg_cron("vim pg_cron.sql"));
     }
 
     #[test]

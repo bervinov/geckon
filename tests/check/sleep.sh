@@ -25,13 +25,19 @@ YML
     sleep 12
     same "stays awake next to autoheal" "$(state shop | grep -c 'stays awake: judge watches Docker')" 1
     judge --label geckon.sleep=on
-
+    docker network create apart >/dev/null
+    docker run -d --name blind --network apart autoheal >/dev/null # without Docker, and nobody near it can ask for it
     for _ in $(seq 90); do
         sleep 1
         state shop | grep -q asleep && break
     done
     same "the whole project fell asleep" "$(paused shop)" 2
-    docker rm -f judge >/dev/null
+    docker rm -f judge blind >/dev/null
+    same "docker inspect shows a sleeping container as it was, and does not wake it" \
+        "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' shop-cache-1) $(paused shop)" "running healthy 2"
+    same "so does a list of running containers, only its text says that it is paused" \
+        "$(docker ps --filter name=shop-cache-1 --filter status=running --format '{{.State}}, {{.Status}}' | sed 's/Up .* (/Up (/') $(paused shop)" \
+        "running, Up (Paused) 2"
 
     sleep 12
     echo "     memory asleep:  $(geckon status | sed -n 's/^memory *//p')"

@@ -39,7 +39,7 @@ The [installer](../install.sh) downloads the archive from GitHub, checks its SHA
 
 Neither way asks for an administrator password, unless your account may not change **Applications**: then put the app into the folder `Applications` inside your home folder. The data is in `~/.geckon`.
 
-Your Docker settings stay as they are until you press **Set up docker** or run `geckon use`. It adds an ordinary Docker context called `geckon` and switches to it. `geckon use off` switches back.
+Your Docker settings stay as they are until you press **Set up docker** or run `geckon use`. It adds an ordinary Docker context called `geckon` and switches to it. Some tools do not read contexts, Testcontainers for Node.js is one of them. They look for a socket in `~/.docker/run`, where Docker Desktop keeps its own, so geckon puts a link there if the place is free. `geckon use off` switches back and removes the link.
 
 ## The docker command
 

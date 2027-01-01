@@ -293,8 +293,8 @@ fn look(groups: &[(&str, Group)], all: bool) -> String {
     let mut text = String::new();
     for (id, group) in groups {
         let programs: HashMap<u32, Stat> = group.programs().into_iter().filter_map(|pid| Some((pid, stat(&pid.to_string())?))).collect();
-        let main = main(&programs);
-        let mut ticks = main.iter().map(|pid| programs[pid].ticks).sum();
+        let main = main(&programs, always().as_millis() as u64 / 10);
+        let mut ticks = main.iter().map(|(_, ticks)| ticks).sum();
         // Docker and systemd inside a container put the programs into groups further down, and nobody is left in the group of
         // the container itself. Then the time of the whole group counts.
         if programs.is_empty() {
@@ -304,7 +304,7 @@ fn look(groups: &[(&str, Group)], all: bool) -> String {
         let memory = group.number("memory.current").unwrap_or(0).saturating_sub(group.line("memory.stat", "inactive_file").unwrap_or(0));
         let _ = writeln!(text, "cpu {id} {ticks} {memory} {}", group.number("memory.swap.current").unwrap_or(0));
         if all {
-            main.iter().for_each(|&pid| _ = writeln!(text, "run {id} {}", command(pid)));
+            main.iter().for_each(|&(pid, _)| _ = writeln!(text, "run {id} {}", command(pid)));
         }
     }
     if all {
@@ -316,19 +316,23 @@ fn look(groups: &[(&str, Group)], all: bool) -> String {
     text + "ok\n"
 }
 
-/// The main process of a container and all its children. Docker starts healthchecks next to it, and they do not count as work.
-fn main(programs: &HashMap<u32, Stat>) -> Vec<u32> {
+/// The main process of a container and all its children, and how much CPU time each has taken. Docker starts healthchecks next to it,
+/// and they do not count as work. But none of them lives for two minutes. What does was started with docker exec, and it counts too,
+/// less these two minutes, or all of its time would come at once. `now` and the time are in hundredths of a second.
+fn main(programs: &HashMap<u32, Stat>, now: u64) -> Vec<(u32, u64)> {
     let outside = |stat: &Stat| !programs.contains_key(&stat.parent);
     // The main one is the oldest of those started from outside.
     let init = programs.iter().filter(|(_, stat)| outside(stat)).min_by_key(|(pid, stat)| (stat.born, **pid)).map(|(&pid, _)| pid);
-    let mut own: Vec<u32> = programs.keys().copied().collect();
-    own.retain(|&pid| {
-        let mut pid = pid;
-        while Some(pid) != init && !outside(&programs[&pid]) {
-            pid = programs[&pid].parent;
+    let time = |(&pid, program): (&u32, &Stat)| {
+        let mut first = pid;
+        while Some(first) != init && !outside(&programs[&first]) {
+            first = programs[&first].parent;
         }
-        Some(pid) == init
-    });
+        let age = now.saturating_sub(programs[&first].born);
+        let ticks = if Some(first) == init { program.ticks } else { program.ticks * age.checked_sub(12_000)? / age };
+        Some((pid, ticks))
+    };
+    let mut own: Vec<_> = programs.iter().filter_map(time).collect();
     own.sort();
     own
 }
@@ -339,10 +343,12 @@ mod tests {
 
     #[test]
     fn a_healthcheck_is_not_work() {
-        let stat = |parent, born| Stat { state: b'S', parent, waits: 0, worked: 0, ticks: 0, born };
+        let stat = |parent, born| Stat { state: b'S', parent, waits: 0, worked: 0, ticks: 1000, born };
         let programs = HashMap::from([(10, stat(1, 5)), (11, stat(10, 6)), (12, stat(11, 7)), (20, stat(1, 9)), (21, stat(20, 9))]);
-        assert_eq!(main(&programs), [10, 11, 12]);
-        assert_eq!(main(&HashMap::new()), [0; 0]);
+        assert_eq!(main(&programs, 11_000), [(10, 1000), (11, 1000), (12, 1000)]);
+        let later = [(10, 1000), (11, 1000), (12, 1000), (20, 500), (21, 500)];
+        assert_eq!(main(&programs, 24_009), later, "this is not a healthcheck any more");
+        assert_eq!(main(&HashMap::new(), 24_009), []);
     }
 
     #[test]

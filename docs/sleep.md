@@ -11,7 +11,7 @@ A project is a Compose project or a single container. When nobody uses it for 15
 
 Sleep is `docker pause` for all containers of the project at once. After that Linux moves the project's memory to a swap file, and the freed pages go back to macOS. Each container keeps the last 8 MB it used: its programs need them first when they wake up, and reading them back from disk took most of the wait.
 
-geckon listens on the project's ports itself. When a connection comes in, it thaws the containers, hands the connection over as soon as their programs are ready, and only then tells Docker. Containers that share a network sleep and wake together, so an app does not wait for a database that is still frozen.
+geckon listens on the project's ports itself. When a connection comes in, it thaws the containers, hands the connection over as soon as their programs are ready, and only then tells Docker. Containers that share a network sleep and wake together, so an app does not wait for a database that is still frozen. Projects behind one common web server do so too: all sites of [DDEV](moving.md#tools-that-start-containers-themselves) sleep and wake at once.
 
 ## When a project falls asleep
 
@@ -19,8 +19,10 @@ When **all** of this is true:
 
 - it has a published TCP port or somebody has opened it by its [address](addresses.md), and nobody has used it for 15 minutes (`sleep_after` in the [settings](settings.md#settings));
 - for the last 5 minutes it has not been busy on its own: it used less than 5 % of one core, nobody had a `docker exec` open in it, and it had no connections to the internet, to another project or to programs on your Mac;
-- nothing in it looks like it works on a schedule: `cron`, Celery beat, `schedule:work`, or a program like n8n, Jenkins or Uptime Kuma;
+- nothing in it looks like it works on a schedule: `cron`, Celery beat, `schedule:work`, or a program like n8n, Jenkins or Uptime Kuma. PostgreSQL with `pg_cron` counts only if it has jobs to run: geckon asks the database itself;
 - it does not run [Puma with several workers](#puma-with-several-workers).
+
+A program started with `docker exec -d` is not an open `docker exec`. It is work like any other in that container, and geckon looks at how busy it is.
 
 If a project is woken within a minute and a half after it fell asleep, geckon waits twice as long before its next sleep: 30 minutes, then an hour, at most 16 hours. After a longer sleep the 15 minutes are back.
 
@@ -62,7 +64,7 @@ A request from another container straight to its internal address does not wake 
 
 The clock keeps going while a project sleeps, so timers that were due fire right after it wakes.
 
-Right after a wake-up `docker ps` shows a container as `healthy` if it fell asleep healthy, until its healthcheck has passed again. Docker itself would call it unhealthy for that time.
+`docker ps` marks a sleeping container as `(Paused)`. Programs are told that it is running, and healthy if it fell asleep healthy: DDEV and the Supabase CLI ask about that before they do anything, and to Docker itself every paused container is unhealthy. After a wake-up this stays so until its healthcheck has passed again.
 
 ## How long the first answer takes
 
@@ -132,5 +134,7 @@ Do not put Puma with several workers to sleep, neither with the label nor with `
 ## What we have tried
 
 So far we have tried sleep only on projects that we put together ourselves. The last eight: WordPress with MariaDB, Django with Celery and Redis, Node with RabbitMQ, Next.js with PostgreSQL, Node with MongoDB, Vite, Laravel with MySQL and Redis, Rails with Sidekiq and Redis. We cut the wait from 15 minutes to 45 seconds, and all eight fell asleep on their own. Then we put them to sleep by command, 70 times in all, waited until their memory was on disk and sent a request: all 70 answers were right.
+
+On 2 January 2027 we left a [Supabase and a DDEV](moving.md#tools-that-start-containers-themselves) project alone with the usual 15 minutes: 13 containers and two WordPress sites. Both fell asleep on their own, and the whole virtual machine went from 2,957 MB to 1,258 MB. The first answers took 0.33 and 0.36 s. The router of DDEV looks for a new version of itself ten minutes after its start and then once a day: while it is connected, the sites stay awake, a few minutes longer than usual.
 
 If yours does not fall asleep, or does not wake up the way it was, please [tell us](troubleshooting.md#how-to-report-a-bug).

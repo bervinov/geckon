@@ -6,6 +6,15 @@
   machine, and the first request wakes them. It opens sites by their names, over http and, if you agree to the terms of Let's
   Encrypt, over https: it gets the certificates and renews them itself. It has to be built from the source so far, and
   `geckon deploy` is still to come. docs/server.md tells how to try it.
+- **Projects of Supabase CLI and DDEV fall asleep by themselves.** Supabase always has the scheduler `pg_cron` in its
+  database, and now geckon asks the database whether there is any job for it. DDEV starts its web server with
+  `docker exec -d`, and that no longer counts as somebody sitting in the container. Traefik keeps other projects awake
+  only if it can see Docker: the one in DDEV cannot.
+- **A sleeping container is not sick.** Programs that ask Docker about it hear that it is running, and healthy if it fell
+  asleep healthy. Before, `supabase status` ended with an error while the project slept, and DDEV started the site anew
+  before each command: 11 seconds instead of one or two. `docker ps` still marks it as `(Paused)` for you.
+- **Testcontainers finds geckon by itself.** For Node.js it does not read Docker contexts, it looks for a socket in
+  `~/.docker/run`. If there is none, `geckon use` puts a link there.
 
 ## 0.3.0
 

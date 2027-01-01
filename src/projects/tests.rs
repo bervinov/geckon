@@ -114,10 +114,15 @@ fn signals_by_name_and_number() {
 }
 
 /// A dockerd that can only pause. `deaf`: how many of the next requests it will drop without an answer.
+#[derive(Default)]
 struct Fake {
     paused: HashSet<String>,
     removed: HashSet<String>,
     deaf: usize,
+    /// The only docker exec in every container.
+    exec: Value,
+    /// What the database says about its jobs.
+    jobs: &'static str,
 }
 
 impl Fake {
@@ -126,23 +131,37 @@ impl Fake {
             self.deaf -= 1;
             return None;
         }
+        if path == "/exec/only/json" {
+            return Some(format!("HTTP/1.0 200 -\r\n\r\n{}", self.exec));
+        }
+        if path == "/exec/asked/start" {
+            return Some(format!("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\n\r\n{}", self.jobs));
+        }
         if let Some(exec) = path.strip_prefix("/exec/") {
             let container = exec.strip_suffix("/json").filter(|exec| *exec != "lost")?;
             sleep(Duration::from_millis(if container.starts_with("slow") { 100 } else { 0 }));
             return Some(format!("HTTP/1.0 200 -\r\n\r\n{}", json!({"ContainerID": container})));
         }
-        let (id, action) = path.strip_prefix("/containers/")?.split_once('/')?;
-        let (status, body) = match action {
-            _ if self.removed.contains(id) => (404, json!({"message": "No such container"})),
+        if path.contains("/containers/json?") {
+            let state = |c: &Value| if self.paused.contains(c["Id"].as_str().unwrap()) { "paused" } else { "running" };
+            let list = containers(20).as_array().unwrap().iter().map(|c| json!({"Id": c["Id"], "State": state(c)})).collect::<Value>();
+            return Some(format!("HTTP/1.0 200 -\r\n\r\n{list}"));
+        }
+        let (name, action) = path.split_once("/containers/")?.1.split_once('/')?;
+        let id = name.replacen('c', "id", 1); // docker inspect goes with the name that the person has typed
+        let (status, body) = match action.split('?').next()? {
+            _ if self.removed.contains(&id) => (404, json!({"message": "No such container"})),
             "json" => (
                 200,
                 json!({
-                    "State": {"Paused": self.paused.contains(id), "Health": {"Status": "healthy"}, "Pid": 77},
-                    "Config": {"StopSignal": "SIGINT"}, "HostConfig": {"PidMode": ""},
+                    "State": {"Paused": self.paused.contains(&id), "Health": {"Status": "healthy"}, "Pid": 77},
+                    "Config": {"StopSignal": "SIGINT", "Healthcheck": {"Test": ["CMD-SHELL", "/check.sh"]}},
+                    "HostConfig": {"PidMode": ""}, "ExecIDs": if self.exec.is_null() { json!(null) } else { json!(["only"]) },
                 }),
             ),
-            "pause" if self.paused.insert(id.into()) => (204, Value::Null),
-            "unpause" if self.paused.remove(id) => (204, Value::Null),
+            "exec" => (201, json!({"Id": "asked"})),
+            "pause" if self.paused.insert(id.clone()) => (204, Value::Null),
+            "unpause" if self.paused.remove(&id) => (204, Value::Null),
             _ => (500, json!({"message": "is not paused"})),
         };
         Some(format!("HTTP/1.0 {status} -\r\n\r\n{body}"))
@@ -178,7 +197,7 @@ fn project(name: &str) -> (Arc<Projects>, Arc<Project>, Arc<Mutex<Fake>>) {
     let home = home(name);
     let _ = fs::remove_file(home.vm_docker());
     let listener = UnixListener::bind(home.vm_docker()).unwrap();
-    let fake = Arc::new(Mutex::new(Fake { paused: HashSet::new(), removed: HashSet::new(), deaf: 0 }));
+    let fake = Arc::new(Mutex::new(Fake::default()));
     let dockerd = fake.clone();
     thread::spawn(move || {
         for mut client in listener.incoming().flatten() {
@@ -296,6 +315,69 @@ fn a_rested_container_stays_healthy_when_compose_replaces_another() {
 }
 
 #[test]
+fn questions_about_sleeping_containers_are_answered_here() {
+    let (projects, big, fake) = project("portrait");
+    let asked = |method: &str, path: &str| projects.portrait(method, path).is_some();
+    for path in ["/v1.54/containers/c3/json", "/containers/id3/json?size=1", "/containers/id3/json"] {
+        assert!(asked("GET", path), "{path}");
+    }
+    assert!(!asked("GET", "/containers/c3/logs") && !asked("POST", "/containers/c3/json") && !asked("GET", "/containers/nobody/json"));
+    let states = |query: &str| {
+        let list: Value = serde_json::from_str(&projects.portrait("GET", &format!("/v1.54/containers/json?{query}")).unwrap()).unwrap();
+        let count = |state: &str| http::each(&list).filter(|container| container["State"] == state).count();
+        [count("running"), count("paused")]
+    };
+    assert_eq!(states("all=1"), [20, 0]);
+    assert!(big.asleep.load(SeqCst), "none of this wakes it");
+
+    projects.ready(&big);
+    assert!(!asked("GET", "/containers/c3/json") && !asked("GET", "/containers/json?all=1"), "nobody sleeps");
+    lock(&fake).paused.insert("id3".into());
+    assert!(projects.sleep(&big) && !asked("GET", "/containers/c3/json"), "a person has paused it");
+    assert!(asked("GET", "/containers/c4/json"));
+    assert_eq!(states("all=1"), [19, 1]);
+    assert_eq!(states(&format!("filters={}", http::encode(r#"{"status":{"running":true}}"#))), [19, 0]);
+    fs::remove_dir_all(&projects.home.0).unwrap();
+}
+
+#[test]
+fn who_sits_in_a_container() {
+    let (projects, big, fake) = project("exec");
+    projects.ready(&big);
+    let opened = |program: &str, arguments: Value, attached: bool, running: bool| {
+        lock(&fake).exec = json!({
+            "Running": running, "OpenStdin": false, "OpenStdout": attached, "OpenStderr": attached,
+            "ProcessConfig": {"entrypoint": program, "arguments": arguments},
+        });
+        projects.opened(&big).unwrap().is_some()
+    };
+    assert!(opened("sh", json!([]), true, true));
+    assert!(!opened("sh", json!([]), true, false), "it has ended");
+    assert!(!opened("/bin/sh", json!(["-c", "/check.sh"]), true, true), "a healthcheck");
+    assert!(!opened("bash", json!(["-c", "/start.sh"]), false, true), "docker exec -d, this is how DDEV starts a web server");
+    assert!(!opened(".mutagen/agents/0.18.1/mutagen-agent", json!(["synchronizer", "--log-level=info"]), true, true));
+    lock(&fake).exec = json!({"Running": true, "ProcessConfig": {"entrypoint": "sh", "arguments": []}});
+    assert!(projects.opened(&big).unwrap().is_some(), "Docker has not said whether anybody sits there");
+    fs::remove_dir_all(&projects.home.0).unwrap();
+}
+
+#[test]
+fn the_database_is_asked_about_its_jobs() {
+    let (projects, big, fake) = project("jobs");
+    projects.ready(&big);
+    let look = |command: &str| Look { commands: vec![("id3".into(), command.into())], ..Look::default() };
+    let launcher = look("postgres: main: pg_cron launcher ");
+    for (answer, busy) in [("0\r\n", false), ("2\r\n", true), ("sh: psql: not found\r\n", true), ("", true)] {
+        lock(&fake).jobs = answer;
+        assert_eq!(projects.planned(&big, &launcher), busy.then(|| "c3 runs jobs on a schedule".into()), "{answer:?}");
+        assert_eq!(projects.planned(&big, &look("postgres: main: walwriter ")), None);
+    }
+    lock(&fake).deaf = 1;
+    assert!(projects.planned(&big, &launcher).is_some(), "Docker has not answered");
+    fs::remove_dir_all(&projects.home.0).unwrap();
+}
+
+#[test]
 fn a_stopping_container_keeps_its_project_awake() {
     let (projects, big, fake) = project("leave");
     projects.touch(&big);
@@ -364,6 +446,23 @@ fn a_meddler_keeps_other_projects_awake() {
     list.as_array_mut().unwrap().push(json!({"Id": "host", "Names": ["/host"], "HostConfig": {"NetworkMode": "host"}}));
     projects.update(&list);
     assert!(projects.never(&projects.find("big").unwrap()).is_some(), "nobody can wake it from inside Linux");
+
+    // Traefik without the socket, and next to it somebody who has it.
+    for (network, mode, watched) in [("edge", "edge", true), ("panel", "panel", false), ("host", "host", true), ("", "container:vpn", true)]
+    {
+        let mut list = containers(1);
+        list[0]["Health"]["Status"] = "healthy".into();
+        let networks = |name: &str| json!({"Networks": {name: {"NetworkID": format!("the {name}")}}});
+        list.as_array_mut().unwrap().extend([
+            json!({"Id": "judge", "Names": ["/judge"], "Image": "ddev/ddev-traefik-router:v1.25.6", "NetworkSettings": networks("edge")}),
+            json!({"Id": "holder", "Names": ["/holder"], "Image": "portainer/portainer-ce", "Mounts": [socket()],
+                "NetworkSettings": networks(network), "HostConfig": {"NetworkMode": mode}, "Labels": {"geckon.sleep": "on"}}),
+        ]);
+        projects.update(&json!([]));
+        projects.update(&list);
+        let judged = lock(&projects.meddlers).iter().any(|meddler| meddler.name == "judge");
+        assert_eq!(judged, watched, "{mode}");
+    }
 }
 
 #[test]

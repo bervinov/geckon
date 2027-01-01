@@ -1,6 +1,9 @@
 //! The watch: finds projects that have not been used for a while and are not busy themselves, and puts them to sleep.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::{
+    io::Read,
+    net::{Ipv4Addr, SocketAddr},
+};
 
 use super::*;
 
@@ -101,7 +104,7 @@ impl Projects {
         }
         let due = || self.limit().filter(|&limit| self.left(project, limit).is_zero());
         if reason.is_none() && due().is_some() {
-            match self.opened(project) {
+            match self.opened(project).map(|opened| opened.or_else(|| self.planned(project, look))) {
                 Ok(None) => {
                     // Docker could think for seconds, and meanwhile the user could put the sleep off or forbid it.
                     if let Some(limit) = due() {
@@ -168,7 +171,7 @@ impl Projects {
     }
 
     /// Whether the user has stopped a container, or docker exec or geckon debug is open in it.
-    fn opened(&self, project: &Project) -> Result<Option<String>> {
+    pub(super) fn opened(&self, project: &Project) -> Result<Option<String>> {
         if !self.inform(project) {
             return Err("docker unpause".into());
         }
@@ -191,12 +194,49 @@ impl Projects {
                     process["entrypoint"].as_str().unwrap_or_default(),
                     process["arguments"].as_array().map_or(String::new(), |list| line(list))
                 );
-                if exec["Running"] == true && (check.is_empty() || !command.trim_end().ends_with(&check)) {
+                // Nobody sits in one started with docker exec -d. This is a program of the container like all others, and we look
+                // at what it does: DDEV starts its web server this way. Mutagen, which carries files for DDEV, never leaves, but it
+                // works only when a file changes, and after a sleep it goes on from the same place.
+                let attached = ["OpenStdin", "OpenStdout", "OpenStderr"].iter().any(|end| exec[*end] != false);
+                let person = attached && !command.contains("/mutagen-agent ");
+                if exec["Running"] == true && person && (check.is_empty() || !command.trim_end().ends_with(&check)) {
                     return Ok(Some(format!("docker exec is open in {name}")));
                 }
             }
         }
         Ok(None)
+    }
+
+    /// Whether there are jobs for the scheduler inside PostgreSQL (see pg_cron in src/idle.rs). We ask the database itself. If
+    /// it does not answer, because it wants a password or there is no psql, there may be some.
+    pub(super) fn planned(&self, project: &Project, look: &Look) -> Option<String> {
+        const ASK: &str = r#"PGCONNECT_TIMEOUT=2 PGOPTIONS='-c statement_timeout=2s' psql -wqXAt -v ON_ERROR_STOP=1 \
+-U "${POSTGRES_USER:-postgres}" -d postgres <<'END'
+select current_setting('cron.database_name') as base \gset
+\c :"base"
+set row_security = off;
+select to_regclass('cron.job') is null as none \gset
+\if :none
+\echo 0
+\else
+select count(*) from cron.job where active;
+\endif
+END"#;
+        let cron = |c: &&Container| !c.willing && look.commands.iter().any(|(id, command)| *id == c.id && pg_cron(command));
+        let idle = |c: &Container| self.run(c, ASK).is_ok_and(|answer| answer.trim() == "0");
+        let busy = project.containers.iter().filter(cron).find(|c| !idle(c))?;
+        Some(format!("{} runs jobs on a schedule", busy.name))
+    }
+
+    /// Runs a command in a container, past our own count of docker exec. Returns what it has printed.
+    fn run(&self, container: &Container, command: &str) -> Result<String> {
+        let docker = self.home.vm_docker();
+        let exec = json!({"AttachStdout": true, "Tty": true, "Cmd": ["sh", "-c", command]}).to_string();
+        let exec: Value = serde_json::from_reader(http::open(&docker, "POST", &format!("/containers/{}/exec", container.id), &exec)?)?;
+        let start = format!("/exec/{}/start", exec["Id"].as_str().unwrap_or_default());
+        let mut answer = String::new();
+        http::open(&docker, "POST", &start, r#"{"Tty": true}"#)?.read_to_string(&mut answer)?;
+        Ok(answer)
     }
 
     /// The containers could have been woken without us, by docker unpause.
