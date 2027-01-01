@@ -1,0 +1,42 @@
+name: kernel
+
+# Builds the Linux kernel of the virtual machine and all its drivers from guest/modules, more than an hour, and puts them into
+# a draft release of their own, where guest/build.sh downloads them from. Run it by hand when guest/modules changes: raise
+# the number at the end of kernel= in guest/build.sh, run this, look at the draft and publish it.
+on: workflow_dispatch
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+  artifact-metadata: write
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # FEX, which runs programs for Intel, goes into modloop together with the drivers, so it is built first.
+      - run: sh guest/x86/build.sh
+      - run: sh guest/modules/build.sh
+      - name: The files are the same as in the repository
+        # The files that the release was tested with. A difference may only mean that Alpine or Debian, which FEX is built in,
+        # has updated a compiler or a library since: run the two scripts yourself, check the result and commit it.
+        run: git diff --exit-code --stat guest
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            guest/build/Image
+            guest/build/modloop
+            guest/build/drivers
+      - name: Draft of the release, with the source code next to the files, as the GPL requires
+        # Our changes, the settings and the script are in the source code that GitHub adds to every release.
+        run: |
+          docker run --rm -v geckon-kernel:/w -v "$PWD/guest/build:/out" alpine:3.25 sh -c 'cp /w/linux-*.tar.xz /w/config-* /out'
+          tag=$(sed -n 's|^kernel=.*/||p' guest/build.sh)
+          gh release create "$tag" --draft --latest=false --target "$GITHUB_SHA" --title "$tag" \
+            --notes "Linux for the virtual machine of geckon. guest/modules/build.sh made it from the source code in this release." \
+            guest/build/Image guest/build/modloop guest/build/drivers guest/build/linux-*.tar.xz guest/build/config-* guest/modules/kernel.sha256

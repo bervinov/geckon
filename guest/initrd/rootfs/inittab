@@ -1,0 +1,2 @@
+::sysinit:/etc/geckon-start
+::shutdown:/etc/geckon-stop

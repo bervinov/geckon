@@ -1,0 +1,17 @@
+# We start containerd ourselves: if dockerd did, it would check on it twice a second and wake the Mac.
+version = 2
+root = '/var/lib/docker/containerd/daemon'
+state = '/run/docker/containerd/daemon'
+disabled_plugins = ['io.containerd.grpc.v1.cri', 'io.containerd.cri.v1.images', 'io.containerd.cri.v1.runtime', 'io.containerd.podsandbox.controller.v1.podsandbox', 'io.containerd.internal.v1.restart']
+
+[grpc]
+address = '/run/docker/containerd/containerd.sock'
+
+# Clean up once every few seconds, not four times a second.
+[plugins.'io.containerd.gc.v1.scheduler']
+pause_threshold = 0.001
+
+# An image layer is ready only when its files are on the disk. Otherwise containerd writes it into its database
+# before the files, and after a crash the image is listed as complete but cannot be started.
+[plugins.'io.containerd.service.v1.diff-service']
+sync_fs = true

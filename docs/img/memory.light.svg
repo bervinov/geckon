@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 456" width="800" height="456" role="img">
+<title>Memory of the whole virtual machine</title>
+<style>.card{fill:#F5F5F7}.line{fill:#D5D7DD}.mark{fill:#0F1014}.wall{fill:#33363F}.roof{fill:#0F1014}.night{fill:#0F1014}.lamp{fill:#FFBE33}.bar{fill:#33363F}.idle{fill:#9A9EA9}.ground{fill:#E3E4E9}.block{fill:#FFFFFF}.fink{fill:#0F1014}.fsoft{fill:#565A64}.fmark{fill:#0F1014}.fdusk{fill:#0F1014}.fdawn{fill:#A8ACB7}.fpaper{fill:#F5F5F7}.ssoft{fill:none;stroke:#565A64;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.sline{fill:none;stroke:#D5D7DD;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.smark{fill:none;stroke:#0F1014;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.slamp{fill:none;stroke:#FFBE33;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}.b{font-weight:600}.m{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace}</style>
+
+<rect class="card" width="800" height="456" rx="16"/>
+<text class="fink b" x="40" y="56" font-size="30">Memory of the whole virtual machine</text>
+<rect class="wall" x="40" y="86" width="116" height="40" rx="4"/>
+<rect class="lamp" x="48" y="94" width="22" height="24" rx="3"/>
+<rect class="lamp" x="74" y="94" width="22" height="24" rx="3"/>
+<rect class="lamp" x="100" y="94" width="22" height="24" rx="3"/>
+<rect class="lamp" x="126" y="94" width="22" height="24" rx="3"/>
+<text class="fink" x="172" y="116" font-size="28">all four projects awake</text>
+<path class="bar" d="M40 138h576.859a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4h-576.859z"/>
+<text class="fink b" x="634.859" y="160" font-size="30">2,704 MB</text>
+<rect class="wall" x="40" y="192" width="116" height="40" rx="4"/>
+<rect class="night" x="48" y="200" width="22" height="24" rx="3"/>
+<rect class="night" x="74" y="200" width="22" height="24" rx="3"/>
+<rect class="night" x="100" y="200" width="22" height="24" rx="3"/>
+<rect class="night" x="126" y="200" width="22" height="24" rx="3"/>
+<text class="fink" x="172" y="222" font-size="28">the same projects, all asleep</text>
+<path class="bar" d="M40 244h166.778a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4h-166.778z"/>
+<text class="fink b" x="224.778" y="266" font-size="30">795 MB</text>
+<rect class="wall" x="40" y="298" width="116" height="40" rx="4"/>
+<rect class="night" x="48" y="306" width="22" height="24" rx="3"/>
+<rect class="night" x="74" y="306" width="22" height="24" rx="3"/>
+<rect class="lamp" x="100" y="306" width="22" height="24" rx="3"/>
+<rect class="night" x="126" y="306" width="22" height="24" rx="3"/>
+<text class="fink" x="172" y="328" font-size="28">one of them in use again</text>
+<path class="bar" d="M40 350h200.933a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4h-200.933z"/>
+<text class="fink b" x="258.933" y="372" font-size="30">954 MB</text>
+<text class="fsoft" x="40" y="428" font-size="26">4 sample projects, 10 containers. M4 Pro, 24 GB</text>
+</svg>

@@ -1,0 +1,7 @@
+# What `geckon use` downloads, see src/client.rs: name, version, megabytes, SHA-256, address.
+# Docker publishes the sums of Compose, buildx and the helper next to them. For docker itself it publishes none, so that sum
+# is ours, taken from the file at this address. CONTRIBUTING.md tells how to change the versions.
+docker 29.10.2 10 d014808f55a299eb8f61c8c13c47fc673bf8092a92ff87c48b33dc975fe895f6 https://download.docker.com/mac/static/stable/aarch64/docker-29.10.2.tgz
+docker-compose 5.8.1 32 775ddf9cfad37b21a29dd83707481d3806c2a83ed2139bc5f19543857d341d81 https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-darwin-aarch64
+docker-buildx 0.39.1 65 7a7f10602f0826d36b046e8db012b4cbfaa4ba56f9d2a5d374fe5bb7ae864fc4 https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.darwin-arm64
+docker-credential-osxkeychain 0.9.14 3 477e2cfb47d738221a17c2dce777db98e80911f0fea0ea1650de0aed2f65a0cd https://github.com/docker/docker-credential-helpers/releases/download/v0.9.14/docker-credential-osxkeychain-v0.9.14.darwin-arm64

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 424" width="800" height="424" role="img">
+<title>Three hours of one project, for example</title>
+<style>.card{fill:#F5F5F7}.line{fill:#D5D7DD}.mark{fill:#0F1014}.wall{fill:#33363F}.roof{fill:#0F1014}.night{fill:#0F1014}.lamp{fill:#FFBE33}.bar{fill:#33363F}.idle{fill:#9A9EA9}.ground{fill:#E3E4E9}.block{fill:#FFFFFF}.fink{fill:#0F1014}.fsoft{fill:#565A64}.fmark{fill:#0F1014}.fdusk{fill:#0F1014}.fdawn{fill:#A8ACB7}.fpaper{fill:#F5F5F7}.ssoft{fill:none;stroke:#565A64;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.sline{fill:none;stroke:#D5D7DD;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.smark{fill:none;stroke:#0F1014;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.slamp{fill:none;stroke:#FFBE33;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}.b{font-weight:600}.m{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace}</style>
+<defs><marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1L9 5L1 9z" fill="#0F1014"/></marker></defs>
+<rect class="card" width="800" height="424" rx="16"/>
+<text class="fink b" x="32" y="52" font-size="30">Three hours of one project, for example</text>
+<text class="fsoft" x="32" y="104" font-size="26">requests</text>
+<rect class="mark" x="34.0889" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="42.2667" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="46.3556" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="66.8" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="87.2444" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="91.3333" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="99.5111" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="128.133" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="156.756" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="164.933" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="193.556" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="528.844" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="532.933" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="545.2" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="565.644" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="573.822" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="598.356" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="626.978" y="120" width="4" height="34" rx="2"/>
+<rect class="mark" x="631.067" y="120" width="4" height="34" rx="2"/>
+<rect class="night" x="32" y="166" width="736" height="104" rx="8"/>
+<rect class="lamp" x="32" y="166" width="224.889" height="104" rx="8"/>
+<text class="fdusk b" x="144.444" y="227" font-size="28" text-anchor="middle">awake</text>
+<rect class="lamp" x="530.844" y="166" width="163.556" height="104" rx="8"/>
+<text class="fdusk b" x="612.622" y="227" font-size="28" text-anchor="middle">awake</text>
+<text class="fdawn" x="393.867" y="210" font-size="26" text-anchor="middle">asleep,</text>
+<text class="fdawn" x="393.867" y="246" font-size="26" text-anchor="middle">memory on disk</text>
+<path class="ssoft" d="M195.556 278L195.556 290L256.889 290L256.889 278"/>
+<text class="fink b" x="226.222" y="324" font-size="26" text-anchor="middle">15 min</text>
+<path class="ssoft" d="M633.067 278L633.067 290L694.4 290L694.4 278"/>
+<text class="fink b" x="663.733" y="324" font-size="26" text-anchor="middle">15 min</text>
+<path class="smark" d="M530.844 326L530.844 280" marker-end="url(#tip)"/>
+<text class="fink" x="530.844" y="354" font-size="26" text-anchor="middle">a request wakes it</text>
+<text class="fsoft" x="32" y="400" font-size="26">10:00</text>
+<text class="fsoft" x="277.333" y="400" font-size="26" text-anchor="middle">11:00</text>
+<text class="fsoft" x="522.667" y="400" font-size="26" text-anchor="middle">12:00</text>
+<text class="fsoft" x="768" y="400" font-size="26" text-anchor="end">13:00</text>
+</svg>

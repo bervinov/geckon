@@ -1,0 +1,224 @@
+#!/bin/sh
+# Replaces the Docker inside Linux with a new one, and with it containerd, runc, crun, iptables, certificates and other packages.
+#
+# The new programs are put next to the old ones, in $u/next, while the old ones work. They take their places at the next start of
+# Linux, in whole folders, before any program from the disk runs. If the new Docker has not shown that it works, the start brings the
+# old ones back. Images, containers and volumes are in other folders. The name of a file says how far this has come, and a name
+# cannot change halfway. So an interruption at any point only leaves the work to the next start:
+#   (no file)   garbage in next and old, the programs are in their places
+#   ready       next is on the disk completely, signatures and sums are checked
+#   go          after that Docker was shut down properly, and the start may replace it
+#   trial       replaced, the old ones are in old. Whoever starts with this file brings them back: the last time ended in nothing
+[ "$1" = switch ] && root=/mnt || root= # in the initrd the disk is mounted at /mnt
+u=$root/var/lib/geckon-update
+certificates=etc/ssl/certs/ca-certificates.crt
+
+version() { sed -n "/^P:$1\$/{n;s/^V://;s/-r[0-9]*\$//p}" "$2/lib/apk/db/installed"; }
+packages() { sed -n '/^P:/{s/^P://;N;s/\nV:/ /p}' "$1/lib/apk/db/installed" | sort; }
+there() { [ -e "$1" ] || [ -L "$1" ]; }
+versions() { # folders of the old Docker and the new one. The number may stay: containerd, runc or certificates have changed
+    old=$(version docker-engine "$1") new=$(version docker-engine "$2")
+    [ "$new" != "$old" ] || new="$new (new build)"
+}
+
+# What is in no package was made by the user, say by docker run -v /usr/share/shop:/data. We never delete such files.
+foreign() { # what is not from packages in $1. A folder is one line, without what is inside
+    (cd "$1" && find bin sbin lib usr) | awk -v list="$1/lib/apk/db/installed" '
+        BEGIN {
+            while ((getline line <list) > 0)
+                if (sub(/^F:/, "", line)) own[folder = line]
+                else if (sub(/^R:/, "", line)) own[folder "/" line]
+        }
+        { above = $0; sub("/[^/]*$", "", above) }
+        !($0 in own) && above in own && !/^lib\/(apk|modules)$/ { found = found $0 "\n" }
+        END { printf "%s", found }' |
+        while IFS= read -r path; do [ "$1/$path" -ef /bin/busybox ] || echo "$path"; done # busybox made these links itself
+}
+returned() { # what was put aside (see swap) takes its name back as soon as it is free
+    for kept in "$u"/kept/*/; do
+        [ ! -d "$kept" ] || [ -e "$kept/stuck" ] || (cd "$kept" && find bin sbin lib usr 2>/dev/null) | sort | while IFS= read -r path; do
+            ! there "$kept$path" || there "$root/$path" || mv "$kept$path" "$root/$path"
+        done
+    done
+}
+swap() { # puts the programs from $1 in place, those that were there go to $2. Run again after a break, it does the rest
+    rm -f "$1/stuck"
+    for path in bin sbin lib usr var/lib/geckon-packages; do
+        there "$2/$path" || mv "$root/$path" "$2/$path"
+        there "$root/$path" || mv "$1/$path" "$root/$path"
+    done
+    returned
+    foreign "$2" | while IFS= read -r path; do # files of the user stay in their places
+        to=$root/$path
+        [ -d "${to%/*}" ] || mkdir -p "${to%/*}" # these packages may no longer have such a folder
+        if there "$to"; then # a package has taken the name: put it aside
+            [ -L "$2/$path" ] || [ ! -d "$2/$path" ] || [ ! -d "$to" ] || [ "$2" != "$u/old" ] || { # containers need the old mode
+                chown "$(stat -c %u:%g "$2/$path")" "$to"; chmod "$(stat -c %a "$2/$path")" "$to"
+            }
+            to=$u/kept/$(version docker-engine "$2")/$path; mkdir -p "${to%/*}"
+        fi
+        mv -n "$2/$path" "$to"
+    done
+    returned # if a new package has this folder too, what was put aside from it goes in next to its files
+    # A name with a line break, for example: see clean. Without a whole list of packages nothing tells what is not ours.
+    grep -qx F:usr "$2/lib/apk/db/installed" && [ -z "$(foreign "$2")" ] || : >"$2/stuck"
+}
+clean() { # programs that are no longer needed. If a file of the user is stuck among them, all of it is put aside
+    for name in next old; do
+        [ ! -e $u/$name/stuck ] || { mkdir -p $u/kept; mv $u/$name $u/kept/$name-$(date +%s); } || exit
+        rm -rf "${u:?}"/"${name:?}"
+    done
+}
+aside() { # what to say about the files put aside
+    [ -z "$(find "$u/kept" ! -type d 2>/dev/null | head -1)" ] || echo ". Docker itself needs the names of some of your files, they are in /var/lib/geckon-update/kept"
+}
+
+# Linux inside has no apk of its own, it comes with geckon (see switch), and so does the list of certificates to trust.
+apk() {
+    SSL_CERT_FILE=$u/apk/$certificates "$u/apk/lib/ld-musl-aarch64.so.1" --library-path "$u/apk/lib:$u/apk/usr/lib" \
+        "$u/apk/sbin/apk" --no-progress --timeout 30 "$@"
+}
+tell() { # to the user, if they wait, and to the log, for geckon status. After the next start check reminds of it
+    echo "geckon-update: $1" | tee $u/news >/dev/console; sync # a power failure would leave the reminder empty
+    echo "$1" 2>/dev/null
+}
+refuse() { # it did not work out, the old Docker stays
+    clean
+    [ -z "$asked" ] || echo "! $1" # the mark of an error, see src/update.rs
+    exit
+}
+downloaded() {
+    versions "" "$u/next"
+    tell "Docker $new is downloaded and checked, it replaces $old when geckon starts next time"
+    echo "To switch now: geckon stop && geckon start. Containers stop, those with a restart rule start again"
+}
+
+case $1 in
+# At the start of Linux, while nothing runs from the disk yet (see init).
+switch)
+    there "$u/next/lib" || there "$u/old/lib" || rm -f "$u/go" # the new programs were deleted by hand, nothing to switch to
+    if [ -e "$u/go" ]; then
+        echo "geckon: switching to the new Docker..."
+        # /etc may hold files of others, so only files of packages are replaced there, and users that Docker itself
+        # added are kept. Files are not copied, they get a second name: on a full disk a copy would be empty.
+        for file in passwd group shadow; do
+            awk -F: 'NR == FNR { own[$1]; next } !($1 in own)' "$u/next/etc/$file" "$root/etc/$file" >>"$u/next/etc/$file"
+        done
+        sync # or a break would leave /etc/passwd without the lines that were just added
+        cp -afl "$u/next/etc/." "$root/etc/" 2>/dev/null # after a break it complains that this is already the same file
+        swap "$u/next" "$u/old"
+        sync; mv "$u/go" "$u/trial"; sync
+    elif [ -e "$u/trial" ]; then
+        why=$(cat "$u/why" 2>/dev/null)
+        swap "$u/old" "$u/next"
+        sync; rm -f "$u/trial" "$u/news"; sync
+        versions "$root" "$u/next"
+        echo "geckon-update: Docker $new did not work (${why:-its start was interrupted}), so Docker $old is back. Images, containers and volumes are intact. To try again: geckon update$(aside)"
+    fi
+    # A new geckon has its own apk and keys for packages, and a company may have its own certificates there (see init).
+    for file in sbin/apk etc/apk/repositories $certificates; do cmp -s "/$file" "$u/apk/$file" || {
+        rm -rf "$u/apk" "$u/apk.new"; mkdir -p "$u/apk.new"; cd /
+        tar -c lib/ld-musl-aarch64.so.1 usr/lib/libapk* usr/lib/libcrypto* usr/lib/libssl* usr/lib/libz* sbin/apk etc/apk $certificates |
+            tar -x -C "$u/apk.new" && sync && mv "$u/apk.new" "$u/apk"
+        break
+    }; done
+    ;;
+
+# The new Docker answered. Before the Mac may use it, check that it found everything on the disk and containers work.
+check)
+    no() { sh "$0" fail "$1"; exit 1; }
+    if [ -e $u/trial ]; then
+        read -r images data <$u/known
+        seen=$([ -d "$data/containers" ] && timeout 30 docker ps -aq --no-trunc && timeout 30 docker volume ls -q) ||
+            no "it does not list containers and volumes"
+        # What is not on the disk either removed itself while the old Docker shut down: docker run --rm. The dash
+        # goes first: with no pattern at all, grep of busybox would take the file name for one and miss the loss.
+        lost=$(printf '%s\n' - $seen | grep -vxFf - $u/known | while read -r name; do
+            [ ! -e "$data/containers/$name" ] && [ ! -e "$data/volumes/$name" ] || echo "$name"
+        done | wc -l)
+        [ "$lost" = 0 ] || no "it does not see $lost containers and volumes"
+        [ "$images" = 0 ] || [ "$(timeout 30 docker info -f '{{.Images}}')" -gt 0 ] || no "it does not see the images"
+        container() { timeout 30 docker run --rm "$@" geckon-update /bin/busybox echo works; }
+        # An ordinary container is started by crun, the others by runc, so we try both (guest/modules/runc.c). The reason stands at the end.
+        said=$( (tar -c -C / bin/busybox lib/ld-musl-aarch64.so.1 | timeout 30 docker import - geckon-update >/dev/null &&
+            container >/dev/null && container --privileged) 2>&1 | grep -v "^Run 'docker" | tail -c 240)
+        timeout 30 docker rmi geckon-update >/dev/null 2>&1
+        case $said in *works) ;; *) no "containers do not start: $said" ;; esac
+        versions $u/old ""
+        rm -f $u/trial $u/news; sync
+        said="geckon-update: Docker is updated from $old to $new$(aside)"; echo "$said"
+        [ -z "$(aside)" ] || { echo "$said" >$u/news; sync; }
+    fi
+    # The old programs are not needed any more, nor are new ones downloaded halfway. If the test was cut short, its
+    # image could be left too. The reminder comes a bit later, so that geckon status shows it, but not each geckon start.
+    { { flock 9; [ ! -e $u/next ] || timeout 30 docker rmi -f geckon-update >/dev/null; [ -e $u/ready ] || clean; } 9>$u/lock; sleep 5; cat $u/news; } 2>/dev/null &
+    ;;
+
+# The new Docker is no good. The next start of Linux brings the old one back, the background process does it at once (see run).
+fail)
+    why=$(echo "$2" | tr '\n' ' ' | cut -c1-300)
+    echo "${why% }" >$u/why; sync
+    echo "geckon-again: ${why% }"
+    ;;
+
+# Docker was shut down properly (see geckon-stop). $u/known says how many images it had and where
+# its data is, then come its containers and volumes. A break must not leave this file empty.
+settle) [ ! -e $u/ready ] || { sync; mv $u/ready $u/go; } ;;
+
+# Downloads a new Docker, if any: the version of geckon and, if the user asks, asked or the number of Docker they agree to.
+fetch)
+    asked=$3
+    [ -z "$asked" ] || echo "looking for a new Docker..."
+    exec 9>$u/lock; flock 9 # a second one like this waits
+    [ -e $u/ready ] && { [ -z "$asked" ] || downloaded; exit; }
+    # By itself each version of geckon checks once.
+    [ "$asked" ] || [ "$(cat $u/version 2>/dev/null)" != "$2" ] || { echo done; exit; }
+    clean; rm -f $u/why $u/news
+    [ "$(df -Pk $u | awk 'NR == 2 { print $4 }')" -gt 700000 ] ||
+        refuse "the disk of Linux is almost full, a new Docker needs 700 MB. Delete images you do not need"
+    mkdir -p $u/next/etc/apk $u/next/lib/modules $u/next/var/lib $u/old/var/lib
+    cp -a $u/apk/etc/apk/keys $u/apk/etc/apk/repositories $u/next/etc/apk/
+    cp /etc/geckon-packages $u/next/var/lib/
+    offline() {
+        reason=$(sed -n 's/^[EW][A-Z]*: //p' $u/next/error | head -1) # the rest is only consequences
+        refuse "could not download the new Docker${reason:+ ($reason)}. Check the internet connection, VPN and proxy. Until then the present one works"
+    }
+    apk --root $u/next add -q --initdb --no-network 2>/dev/null # an empty database of packages
+    list=$(apk --root $u/next add --simulate --no-cache $(cat /etc/geckon-packages) 2>$u/next/error) || offline
+    list=$(echo "$list" | sed -n 's/.* Installing \([^ ]*\) (\(.*\))$/\1 \2/p' | sort)
+    if [ "$list" = "$(packages "")" ]; then
+        echo "$2" >$u/version; clean
+        [ -z "$asked" ] || echo "Docker $(version docker-engine "") is the latest one"
+        exit
+    fi
+    # The disk may come from a newer version of geckon. An old Docker may not cope with its data, so we do not go back
+    # by ourselves. And if the first number changes, we go forward only with consent: then there may be no way back.
+    leap=
+    for name in containerd runc docker-engine; do
+        old=$(version $name "") new=$(echo "$list" | sed -n "s/^$name \(.*\)-r.*/\1/p")
+        [ "$new" ] || offline
+        [ "$(apk version -t "$new" "$old")" != "<" ] || {
+            echo "$2" >$u/version; clean
+            [ -z "$asked" ] || echo "$name $old on the disk is newer than $new, nothing to do"
+            exit
+        }
+        [ "${new%%.*}" = "${old%%.*}" ] || leap=yes
+    done
+    if [ "$leap" ] && [ "$asked" != "${new%%.*}" ]; then
+        echo "$2" >$u/version; clean
+        tell "Docker $new is out. It may keep its data in a way that Docker $old cannot read, then there is no way back. To update: geckon update ${new%%.*}"
+        exit
+    fi
+    [ -z "$asked" ] || echo "downloading Docker $new, containers keep running..."
+    nice -n 19 "$0" apk --root $u/next add -q --no-cache $(cat /etc/geckon-packages) 2>$u/next/error || offline
+    echo "$2" >$u/version # from here on the internet is not to blame, and we do not download this again by ourselves
+    # crun does not start without /proc. Only the test itself sees it, and it goes away together with the test.
+    for program in "dockerd --version" "containerd --version" "runc --version" "crun --version" "docker --version" "docker-compose version" "iptables --version" "socat -V"; do
+        unshare -m sh -c "mount -t proc proc $u/next/proc && exec chroot $u/next $program" >/dev/null ||
+            refuse "the new Docker does not work on this Mac: $program"
+    done
+    sync; : >$u/ready
+    downloaded
+    ;;
+apk) shift; apk "$@" ;;
+esac

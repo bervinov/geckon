@@ -1,0 +1,192 @@
+#!/bin/sh
+# The minimum that dockerd needs: file systems, modules, network.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+hostname geckon
+# As in Linux with systemd: others see what a container mounts inside a folder given with -v dir:dir:rshared. Otherwise Docker refuses.
+mount --make-rshared /
+mount --bind /modloop/modules /lib/modules
+mount -t tmpfs tmpfs /run
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mount -t tmpfs shm /dev/shm
+mount -t cgroup2 none /sys/fs/cgroup
+
+# containerd gets ready while we set up the rest. All containers inherit the limit of open
+# files from it. The soft one is low: old programs close every descriptor number up to it.
+ulimit -Hn 1048576 && ulimit -Sn 20480 && ulimit -l unlimited
+# disablethp: Go does not grow its memory to huge pages.
+export GODEBUG=disablethp=1 TMPDIR=/var/tmp
+# The others get a page of 2 MB at once only if the program has 8 MB of its own already (huge_after_mb in kernel.patch): a plain
+# redis touched three bytes, and 5 of its 8 MB stayed empty. Nor are small pages joined into such ones while less than a fifth is used.
+echo 409 >/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_none
+# The Mac gives memory in pieces of 16 KB, so Linux takes it the same way: four times fewer stops at the first touch.
+echo always >/sys/kernel/mm/transparent_hugepage/hugepages-16kB/enabled
+# Those who fill their memory in a row get it in larger pieces too, the others as before (guest/modules/kernel.patch, 28).
+for size in 32 64 128 256; do echo always >/sys/kernel/mm/transparent_hugepage/hugepages-${size}kB/enabled; done
+# Traefik 2 and old testcontainers ask for Docker API 1.24 and 1.32, and Docker itself accepts only 1.40 and newer.
+export DOCKER_MIN_API_VERSION=1.24
+mkdir -p /var/tmp /run/docker/containerd /run/engine
+# Ordinary containers are started by crun (see guest/modules/runc.c), with crun=off runc does everything.
+grep -q ' geckon.runc' /proc/cmdline && : >/run/engine/runc
+# As in any Linux: docker update passes the limits through /dev/stdin, without it crun cannot read them.
+ln -s /proc/self/fd /dev/fd; ln -s fd/0 /dev/stdin; ln -s fd/1 /dev/stdout; ln -s fd/2 /dev/stderr
+modprobe overlay
+# The power went out in the middle of docker pull: ext4 has written the size of the unfinished piece but not the data, and there are only
+# zeros in it. containerd would go on from the end, the sum would not match, and the image could not be pulled for 8 hours. So pieces start over.
+dmesg | grep -q 'EXT4-fs (vda): recovery complete' && rm -rf /var/lib/docker/containerd/daemon/io.containerd.content.v1.content/ingest/*
+sh /etc/geckon-engine containerd &
+
+for m in bridge br_netfilter veth nf_nat xt_MASQUERADE xt_addrtype xt_conntrack nft_compat nf_conntrack_netlink \
+    vmw_vsock_virtio_transport virtiofs tun; do
+    modprobe $m
+done
+# vsock leads to the Mac, to its SSH agent. A container's own network does not close it, only seccomp does. So only
+# the network of the VM itself keeps it: a container without seccomp sees the agent only if you mount its socket.
+sysctl -qw net.vsock.child_ns_mode=local
+
+# Folders of the Mac under the same paths, so that docker run -v works without translating them.
+for share in users:/Users private:/private volumes:/Volumes; do
+    mkdir -p "${share#*:}" && mount -t virtiofs "${share%%:*}" "${share#*:}"
+done
+# Of /opt and /usr/local we show only the folders that exist on the Mac, for example /opt/homebrew. The rest stays
+# in Linux: compose files expect /opt/name/data to appear on its own, and on a Mac only root may write next to them.
+for share in opt:/opt local:/usr/local; do
+    all=/run/mac/${share%%:*}
+    mkdir -p "$all" && mount -t virtiofs "${share%%:*}" "$all" || continue
+    for folder in "$all"/*/; do
+        here=${share#*:}/$(basename "$folder")
+        [ -d "$folder" ] && mkdir -p "$here" && mount --bind "$folder" "$here"
+    done
+done 2>/dev/null
+# On a Mac /tmp and /var/folders are links into /private.
+[ -L /tmp ] || { rmdir /tmp && ln -s /private/tmp /tmp; }
+[ -L /var/folders ] || ln -s /private/var/folders /var/folders
+# The time zone of the Mac: many projects mount /etc/localtime and /etc/timezone into containers.
+# Until these files were here, Docker could create folders in their place.
+for file in /etc/localtime /etc/timezone; do [ -d $file ] && rmdir $file; done
+mkdir -p /var/db && ln -sfn /private/var/db/timezone /var/db/timezone
+ln -sfn /private/etc/localtime /etc/localtime
+readlink /private/etc/localtime | sed 's/.*zoneinfo.//' >/etc/timezone
+# Containers with the host network take this file. A development server listens on "localhost", the Mac sees only IPv4.
+printf '127.0.0.1 localhost geckon\n::1 ip6-localhost ip6-loopback\n' >/etc/hosts
+
+/etc/geckon-network 2>/dev/null
+sysctl -qw net.ipv4.ip_forward=1
+# Kubernetes and k3s expect the module br_netfilter, but with it neighbors in a Docker network would talk through
+# iptables too, and that takes a sixth longer. When it is a must (enable_icc=false), Docker turns it all on itself.
+sysctl -qw net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0 net.bridge.bridge-nf-call-arptables=0
+
+# Programs for Intel run through QEMU. The flags: F, the kernel opens the translator right away, so it is
+# available inside containers too; C and O, the program itself gets the rights, otherwise sudo, su and setcap
+# in amd64 images would not work; P, the program sees the name it was started with.
+modprobe binfmt_misc && mount -t binfmt_misc none /proc/sys/fs/binfmt_misc
+translate() { # name, ELF class, machine, translator, flags
+    printf '%s' ":$1:M::\x7fELF\x$2\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x$3\x00:\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:$4:$5" \
+        >/proc/sys/fs/binfmt_misc/register
+}
+# With the setting intel=fex they run through FEX. The service geckon-x86 makes ready code for each program once. The
+# driver geckon_x86 gives it to all containers and keeps the memory order of Intel. The flag T instead of P: a program
+# does not see the translator at all. FEX is on the disk and not in /modloop: reading its pages out of xz is slow.
+x86=/var/lib/geckon-x86
+if grep -q ' geckon.intel=fex' /proc/cmdline && [ -e /modloop/x86/FEX ] && mkdir -p $x86/ready &&
+    { cmp -s /modloop/x86/FEX $x86/FEX || { cp /modloop/x86/FEX $x86/new && mv $x86/new $x86/FEX; }; } &&
+    modprobe geckon_x86 order=1 ready=$x86/ready spare=/usr/bin/qemu-x86_64 &&
+    # The module loads even if the order cannot be kept. FEX then takes care of it itself, but not in SSE writes and
+    # rep movs, so a program with several threads would get a wrong result now and then. QEMU is better in that case.
+    grep -qx Y /sys/module/geckon_x86/parameters/order &&
+    # We test FEX with check, a tiny program for Intel that prints ok (guest/x86/check.s). Without this, if the file
+    # of FEX is broken or the chip does not suit it, every command of an amd64 image would silently die with code 139.
+    [ "$(timeout 5 $x86/FEX /modloop/x86/check 2>&1)" = ok ]; then
+    # All containers share one file of ready code. Any of them could take a lease on it, and then the others and the
+    # service itself would wait 45 seconds at each such file. Leases only save Samba and NFS some requests, no more.
+    echo 0 >/proc/sys/fs/leases-enable
+    # A group of its own: the translator reads programs that we cannot trust. If one takes it over, it cannot go past these limits.
+    own=/sys/fs/cgroup/x86
+    mkdir -p $own && echo "+memory +pids" >/sys/fs/cgroup/cgroup.subtree_control
+    echo 1536M >$own/memory.max; echo 0 >$own/memory.swap.max; echo 64 >$own/pids.max
+    # Without it all works, only slower. If it fails, we try ever less often, down to every 8.5 minutes, not to heat the Mac.
+    { echo 0 >$own/cgroup.procs; pause=1; until [ -e /run/stopping ]; do /etc/geckon-x86 $x86/FEX $x86/ready; echo "geckon-x86: $?"
+        sleep $pause; [ $pause -ge 512 ] || pause=$((pause * 2)); done; } >/var/log/geckon-x86.log 2>&1 &
+    translate x86_64 02 3e $x86/FEX OCFT
+    translate i386 01 03 $x86/FEX OCFT
+else
+    # The module gives programs under QEMU addresses as on Intel, with others Go and Redis crash. The rest runs without it.
+    modprobe geckon_x86 spare=/usr/bin/qemu-x86_64
+    translate x86_64 02 3e /usr/bin/qemu-x86_64 POCF
+    if grep -q ' geckon.intel=fex' /proc/cmdline; then
+        echo "geckon: intel=fex: FEX does not work here, QEMU runs programs for Intel"
+    # The setting is gone, so the ready code, up to a gigabyte of it, is not needed any more.
+    elif [ -d $x86 ]; then rm -rf $x86 & fi
+fi
+
+# With the usual Linux limits Elasticsearch, SonarQube and a dozen development servers at once do not start.
+sysctl -qw vm.max_map_count=1048576 vm.overcommit_memory=1 fs.aio-max-nr=1048576 net.core.rmem_max=7500000 net.core.wmem_max=7500000 \
+    fs.inotify.max_user_instances=8192 fs.inotify.max_user_watches=1048576
+
+# The memory of sleeping projects goes here. -d gives freed space back to the Mac.
+mkswap /dev/vdc >/dev/null && swapon -d /dev/vdc
+sysctl -qw vm.page-cluster=5 # we read 128 KB in a row
+
+# An idle Linux must not wake the Mac: rare statistics, no defragmentation in the background.
+sysctl -qw vm.stat_interval=30 vm.compaction_proactiveness=0
+# Starting and removing a container waits several times until every processor changes its task. We speed this up.
+echo 1 >/sys/kernel/rcu_expedited
+
+# The SSH agent of the Mac under the same path as in Docker Desktop. Before dockerd: it starts containers with
+# restart: always at once and would create a folder in place of the socket.
+mkdir -p /run/host-services
+socat -d0 UNIX-LISTEN:/run/host-services/ssh-auth.sock,mode=666,fork VSOCK-CONNECT:2:22 2>/var/log/socat.log &
+
+# The new Docker may also hang: no answer for a minute and a half, and not a single container started in that time.
+[ ! -e /var/lib/geckon-update/trial ] || {
+    begun=no; until [ -e /run/engine/ready ] || [ "$begun" = "$(ls /sys/fs/cgroup/docker 2>&1)" ]; do begun=$(ls /sys/fs/cgroup/docker 2>&1); sleep 90; done
+    [ -e /run/engine/ready ] || { sh /etc/geckon-update fail "it has not answered for 90 seconds"; reboot -f; }
+} &
+# Starts dockerd and looks after it. If it does not come up, geckon-engine shuts Linux down and names the reason.
+/etc/geckon-listen /run/docker.sock /bin/sh /etc/geckon-engine dockerd &
+# dockerd starts containers with restart: always before it begins to answer, and many containers take a long time
+# to start. So we wait as long as it takes. The socket is there at once, and the answer comes when Docker is ready.
+until printf 'GET /_ping HTTP/1.0\r\n\r\n' | socat -t 15 - UNIX-CONNECT:/run/docker.sock 2>/dev/null | grep -q OK; do sleep .01; done
+: >/run/engine/ready
+# A new Docker has to show first that it works, and until then the Mac has no access to it.
+sh /etc/geckon-update check || { poweroff; exit; }
+
+# Ports published only on 127.0.0.1 are not visible from outside. Outside there is only the Mac here,
+# so everything that Docker did not take itself goes to localhost.
+sysctl -qw net.ipv4.conf.eth0.route_localnet=1
+iptables -t nat -A PREROUTING -i eth0 -p tcp -j DNAT --to-destination 127.0.0.1
+iptables -t nat -A PREROUTING -i eth0 -p udp -j DNAT --to-destination 127.0.0.1
+
+# The Mac reaches containers called by name (see src/names.rs) directly, from the address 192.168.127.3. Docker closes
+# unpublished ports to the outside, but here the outside is only the Mac. The container sees a neighbor from its own
+# network, so one with no way out answers too. With the host network it is the same as for ordinary ports. A program
+# that comes from the Mac to an ordinary port is seen under the address of its network's gateway, as on Linux: by this
+# address pg_hba.conf, "allow" in nginx, the Rails console and the Django debug toolbar let it in. Docker closes a port
+# open only on 127.0.0.1 to everything outside. The Mac reaches it at that address (see LOCAL in src/net/protocol.rs).
+iptables-restore -n <<RULES
+*raw
+-I PREROUTING -i eth0 -s 192.168.127.3 -j ACCEPT
+-I PREROUTING -i eth0 -d 127.0.0.1 -j ACCEPT
+COMMIT
+*nat
+-I PREROUTING -i eth0 -s 192.168.127.3 ! -d 192.168.127.2 -j ACCEPT
+-A POSTROUTING -s 192.168.127.3 -j MASQUERADE
+-A POSTROUTING -s 192.168.127.1 -j MASQUERADE
+COMMIT
+*filter
+-I DOCKER-USER -i eth0 -s 192.168.127.3 -j ACCEPT
+-I DOCKER-USER -o eth0 -d 192.168.127.3 -m conntrack --ctstate ESTABLISHED -j ACCEPT
+COMMIT
+RULES
+
+# vsock ports, which libkrun shows on the Mac as unix sockets (see src/vm.rs).
+# One program holds all connections to Docker (guest/modules/geckon-docker.c). If it crashes, we start it again.
+until [ -e /run/stopping ]; do /etc/geckon-docker 2375 /run/docker.sock; echo "geckon-docker: $?"; sleep .1; done >/var/log/geckon-docker.log 2>&1 &
+# backlog: the usual queue of 5 connections is short, Linux resets the rest at once. Without socat the Mac could not put
+# a project to sleep or ask Linux to shut down, and the kernel may kill it when memory runs out. So we restart it too.
+until [ -e /run/stopping ]; do socat -d0 VSOCK-LISTEN:1,reuseaddr,fork,backlog=1024 EXEC:/etc/geckon-ctl; sleep .1; done 2>>/var/log/socat.log &
+# The helper (see guest/modules/geckon-helper.c). If it crashes, we start it again.
+until [ -e /run/stopping ]; do /etc/geckon-helper 2; echo "geckon-helper: $?"; sleep .1; done >/var/log/geckon-helper.log 2>&1 &
+/etc/geckon-cache &
+seconds=$(cut -d' ' -f1 /proc/uptime)
+echo "geckon: docker is ready in $seconds s"

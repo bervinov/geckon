@@ -1,0 +1,131 @@
+#!/bin/sh
+# PID 1 in the initrd: loads drivers, prepares the disk on the first start, switches to it.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs dev /dev
+
+# All devices, including the console, are attached through virtio-mmio, which is a module in this kernel.
+insmod /modules/virtio_mmio.ko
+# Wait until the console appears and then until it opens: the device is visible a little before it is ready.
+# Do not open it without checking -c: the shell would create an ordinary file, and the log would be lost in it.
+i=0; until [ -c /dev/hvc0 ] && (exec 3<>/dev/hvc0) 2>/dev/null || [ $i -ge 250 ]; do sleep .02; i=$((i + 1)); done
+exec </dev/hvc0 >/dev/hvc0 2>&1
+# The modules are built with the kernel, see guest/modules. The order matters: insmod does not load dependencies. With
+# doze=Y a CPU waits in WFE and uses half the energy. But on a busy Mac the CPUs then called each other less often.
+insmod /modules/geckon_idle.ko doze=N
+# An idle Redis does not count its memory ten times a second. With quiet_redis=off everything stays the way Redis has it.
+insmod /modules/geckon_pulse.ko $(grep -q ' geckon.redis' /proc/cmdline && echo rest=0)
+for m in virtio_blk failover net_failover virtio_net virtio_balloon rng-core virtio-rng af_packet squashfs loop; do
+    insmod /modules/$m.ko
+done
+
+# macOS orders the queue of requests, ordering it a second time only slows it down.
+for d in vda vdb vdc; do echo none >/sys/block/$d/queue/scheduler; done
+# Linux by itself reads 8 MB ahead, and one page of a large file takes 0.8 ms through mmap. Two are enough if the requests are
+# smaller: several threads copy them at once, and reading in order is not slower.
+echo 512 >/sys/block/vda/queue/max_sectors_kb
+echo 2048 >/sys/block/vda/queue/read_ahead_kb
+# Linux gives the memory of a program that has ended back to the Mac at once, and learns itself how much to keep (kernel.patch, 24).
+echo 200 >/sys/module/page_reporting/parameters/page_reporting_delay_ms
+
+# vdb is the rest of the modules of the same kernel.
+mkdir -p /modloop /mnt /lib/modules
+mount -t squashfs -o ro /dev/vdb /modloop
+mount --bind /modloop/modules /lib/modules
+# These are needed every time. Reading them from /modloop, which is compressed with xz, would take 0.2 s.
+for m in crc16 mbcache jbd2 ext4 fuse virtiofs; do insmod /modules/$m.ko; done
+for m in overlay llc stp bridge br_netfilter veth nf_defrag_ipv6 nf_defrag_ipv4 nf_conntrack nf_nat x_tables xt_MASQUERADE \
+    xt_addrtype xt_conntrack nf_tables nft_compat nf_conntrack_netlink vsock vmw_vsock_virtio_transport_common \
+    vmw_vsock_virtio_transport binfmt_misc; do
+    insmod /modules/$m.ko
+done &
+
+# Company certificates that geckon added to this archive (see src/roots.rs): Alpine is behind the company gateway too.
+[ ! -e /rootfs/ssl ] || cat /rootfs/ssl/certs/geckon.pem >>/etc/ssl/certs/ca-certificates.crt
+
+# geckon start shows a line that begins with geckon-error:, so it must also say what to do next.
+packages() {
+    apk add -q --no-progress --root /mnt "$@" --no-cache $(cat /rootfs/geckon-packages) &&
+    cp /rootfs/geckon-packages /mnt/var/lib/
+}
+setup() {
+    /rootfs/geckon-network && apk add -q --no-progress --no-cache e2fsprogs &&
+    mkfs.ext4 -q -F -m 0 /dev/vda && mount /dev/vda /mnt &&
+    mkdir -p /mnt/etc/apk /mnt/modloop /mnt/lib/modules &&
+    cp -a /etc/apk/keys /etc/apk/repositories /mnt/etc/apk/ &&
+    packages --initdb && umount /mnt && sync &&
+    # Writes that failed show up only in the kernel log.
+    ! dmesg | grep -q 'I/O error'
+}
+if grep -q geckon.setup /proc/cmdline; then
+    echo "geckon: first start, preparing the disk..."
+    # The host tells success (poweroff) from failure (reboot) by the exit code.
+    setup && poweroff -f
+    if dmesg | grep -q 'I/O error'; then
+        echo "geckon-error: could not write to the drive of this Mac. Run geckon start again, and if it repeats, check the drive with Disk Utility"
+    else
+        echo "geckon-error: could not download Docker. Check the internet connection, VPN and proxy, then run geckon start again"
+    fi
+    reboot -f
+fi
+
+# discard: the space of deleted files goes back to the Mac at once.
+disk() { mount -t ext4 -o discard /dev/vda /mnt; }
+# An earlier growth may have been cut short and left a part in the ext4 journal. The kernel replays it while mounting, but
+# counts the block groups before that, and growing from the old number would crash it. A second mount reads the new one.
+blocks=$(sed -n 's/.* geckon.grow=\([^ ]*\).*/\1/p' /proc/cmdline)
+[ -n "$blocks" ] && disk && umount /mnt
+# If a write failed (the drive of the Mac had an error), ext4 asks to check the disk but does not do it itself. e2fsck -p
+# corrects only what can be corrected without losses, and code 4 or higher means that the disk is left as it is. If
+# Linux had no time to shut down, the error mark is only in the ext4 journal. The kernel applies the journal but says
+# nothing about the mark: only the counter shows it, and e2fsck without -f would take such a disk for a clean one.
+if ! disk || dmesg | grep -q 'e2fsck is recommended' || grep -qs '^[1-9]' /sys/fs/ext4/vda/errors_count; then
+    echo "geckon: the disk with images and volumes has errors, checking it..."
+    mountpoint -q /mnt && umount /mnt
+    code=none
+    if ! mountpoint -q /mnt && /rootfs/geckon-network && timeout 60 apk add -q --no-progress --no-cache e2fsprogs; then
+        e2fsck -fp /dev/vda
+        code=$?
+        # Code 8: the beginning of the disk is unreadable. A spare copy of its description is in block 32768.
+        [ $code = 8 ] && { e2fsck -p -b 32768 -B 4096 /dev/vda; code=$?; }
+    fi
+    # If it is mounted, geckon status shows the message and geckon can be used. If not, geckon start shows it.
+    mark=geckon-disk:
+    mountpoint -q /mnt || disk || mark=geckon-error:
+    if [ $code = none ]; then
+        echo "$mark the disk with images and volumes has errors, and the program that repairs it could not be downloaded. Check the internet connection, VPN and proxy, then start geckon again"
+    elif [ $code -ge 4 ] || [ $mark = geckon-error: ]; then
+        echo "$mark the disk with images and volumes is damaged, it cannot be repaired without losses and is left as it is. How to save the data: docs/troubleshooting.md, If the disk is damaged"
+    fi
+    [ $mark = geckon-error: ] && reboot -f
+fi
+# A new Docker was downloaded, or a new one did not work and the old one is needed. Switch while no program runs.
+sh /rootfs/geckon-update switch
+# Our scripts are updated at every start, not only when the disk is prepared. The certificates may be gone by now.
+rm -f /mnt/etc/ssl/certs/geckon.pem
+cp -a /rootfs/. /mnt/etc/
+# A new version of geckon may need new packages.
+cmp -s /rootfs/geckon-packages /mnt/var/lib/geckon-packages || { /rootfs/geckon-network && packages; } ||
+    echo "geckon: could not install new packages, will try at the next start"
+# The disk file has become larger (see src/disk.rs), so we stretch the file system over it. This ioctl does the same as
+# resize2fs, which would have to be downloaded: EXT4_IOC_RESIZE_FS. It grows by 2 GB, each step is one record in the
+# journal of ext4. So an interruption does no harm, and the next start does the rest.
+if [ -n "$blocks" ]; then
+    echo "geckon: making the disk larger..."
+    chroot /mnt socat -u OPEN:/etc/passwd,rdonly,ioctl-bin=0x40086610:x$blocks STDOUT >/dev/null ||
+        echo "geckon-disk: the disk did not grow, the data on it is intact. The reason is in the log, geckon will try again at the next start"
+fi
+wait
+umount /lib/modules
+# Tools for geckon debug: the Alpine that this initrd is made of, with its own apk. What it downloads stays on the disk.
+# Without sync the new name of the folder is on the disk before its contents: a power cut would leave empty files.
+tools=/mnt/var/lib/geckon-debug
+[ -d $tools ] || {
+    rm -rf $tools.new && mkdir -p $tools.new && cp -a /bin /sbin /lib /usr /etc /root /var $tools.new/ &&
+    mkdir -p $tools.new/dev $tools.new/proc $tools.new/run $tools.new/tmp && sync && mv $tools.new $tools
+} || rm -rf $tools.new
+# The authority of the organization could be added later.
+[ ! -d $tools ] || cp /etc/ssl/certs/ca-certificates.crt $tools/etc/ssl/certs/
+for d in modloop proc sys dev; do mount --move /$d /mnt/$d; done
+exec switch_root /mnt /sbin/init

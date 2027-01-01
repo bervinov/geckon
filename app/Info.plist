@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>io.geckon.app</string>
+	<key>CFBundleName</key><string>geckon</string>
+	<key>CFBundleExecutable</key><string>geckon-app</string>
+	<key>CFBundleIconFile</key><string>geckon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>CFBundleVersion</key><string>@VERSION@</string>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleLocalizations</key><array><string>en</string></array>
+	<key>LSMinimumSystemVersion</key><string>15.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+	<!-- Started at login, the app is only in the menu bar. It comes to the Dock with its window and stays there. -->
+	<key>LSUIElement</key><true/>
+	<key>NSHighResolutionCapable</key><true/>
+	<!-- The allocator of macOS then gives free memory back sooner, as on an iPhone: the app takes a third less. -->
+	<key>LSEnvironment</key><dict><key>MallocSpaceEfficient</key><string>1</string></dict>
+	<!-- To macOS, a geckon started from here is part of this app. When a container opens such a folder, macOS asks the user. -->
+	<key>NSDocumentsFolderUsageDescription</key><string>A container uses a folder in Documents.</string>
+	<key>NSDesktopFolderUsageDescription</key><string>A container uses a folder on the Desktop.</string>
+	<key>NSDownloadsFolderUsageDescription</key><string>A container uses a folder in Downloads.</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>A container uses a folder on this disk.</string>
+	<key>NSNetworkVolumesUsageDescription</key><string>A container uses a folder on this server.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>Containers connect to devices on your network.</string>
+</dict>
+</plist>

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 560" width="800" height="560" role="img">
+<title>An edit is there before the next request</title>
+<style>.card{fill:#F5F5F7}.line{fill:#D5D7DD}.mark{fill:#0F1014}.wall{fill:#33363F}.roof{fill:#0F1014}.night{fill:#0F1014}.lamp{fill:#FFBE33}.bar{fill:#33363F}.idle{fill:#9A9EA9}.ground{fill:#E3E4E9}.block{fill:#FFFFFF}.fink{fill:#0F1014}.fsoft{fill:#565A64}.fmark{fill:#0F1014}.fdusk{fill:#0F1014}.fdawn{fill:#A8ACB7}.fpaper{fill:#F5F5F7}.ssoft{fill:none;stroke:#565A64;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.sline{fill:none;stroke:#D5D7DD;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.smark{fill:none;stroke:#0F1014;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.slamp{fill:none;stroke:#FFBE33;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}.b{font-weight:600}.m{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace}</style>
+<defs><marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1L9 5L1 9z" fill="#0F1014"/></marker></defs>
+<rect class="card" width="800" height="560" rx="16"/>
+<text class="fsoft" x="32" y="78" font-size="26">Mac</text>
+<rect class="block" x="162" y="28" width="72" height="84" rx="6"/>
+<rect class="idle" x="174" y="48" width="48" height="6" rx="3"/>
+<rect class="mark" x="174" y="66" width="36" height="6" rx="3"/>
+<rect class="idle" x="174" y="84" width="44" height="6" rx="3"/>
+<text class="fsoft" x="32" y="264" font-size="26">Linux</text>
+<rect class="wall" x="132" y="176" width="132" height="160" rx="8"/>
+<rect class="block" x="162" y="214" width="72" height="84" rx="6"/>
+<rect class="idle" x="174" y="234" width="48" height="6" rx="3"/>
+<rect class="idle" x="174" y="252" width="36" height="6" rx="3"/>
+<rect class="idle" x="174" y="270" width="44" height="6" rx="3"/>
+<rect class="wall" x="32" y="372" width="36" height="36" rx="18"/>
+<text class="fpaper b" x="50" y="399" font-size="26" text-anchor="middle">1</text>
+<text class="fink" x="32" y="444" font-size="26">You save a file</text>
+<text class="fink" x="32" y="478" font-size="26">on the Mac</text>
+<text class="fsoft" x="288" y="78" font-size="26">Mac</text>
+<rect class="block" x="418" y="28" width="72" height="84" rx="6"/>
+<rect class="idle" x="430" y="48" width="48" height="6" rx="3"/>
+<rect class="mark" x="430" y="66" width="36" height="6" rx="3"/>
+<rect class="idle" x="430" y="84" width="44" height="6" rx="3"/>
+<text class="fsoft" x="288" y="232" font-size="26">request</text>
+<rect class="wall" x="388" y="176" width="132" height="160" rx="8"/>
+<rect class="block" x="418" y="214" width="72" height="84" rx="6"/>
+<rect class="idle" x="430" y="234" width="48" height="6" rx="3"/>
+<rect class="idle" x="430" y="252" width="36" height="6" rx="3"/>
+<rect class="idle" x="430" y="270" width="44" height="6" rx="3"/>
+<path class="smark" d="M426 224L482 288"/>
+<path class="smark" d="M482 224L426 288"/>
+<path class="smark" d="M454 118L454 170" marker-end="url(#tip)"/>
+<path class="smark" d="M288 256L376 256"/>
+<path class="smark" d="M376 240L376 272"/>
+<rect class="wall" x="288" y="372" width="36" height="36" rx="18"/>
+<text class="fpaper b" x="306" y="399" font-size="26" text-anchor="middle">2</text>
+<text class="fink" x="288" y="444" font-size="26">geckon tells</text>
+<text class="fink" x="288" y="478" font-size="26">Linux: your</text>
+<text class="fink" x="288" y="512" font-size="26">copy is old</text>
+<text class="fsoft" x="544" y="78" font-size="26">Mac</text>
+<rect class="block" x="674" y="28" width="72" height="84" rx="6"/>
+<rect class="idle" x="686" y="48" width="48" height="6" rx="3"/>
+<rect class="mark" x="686" y="66" width="36" height="6" rx="3"/>
+<rect class="idle" x="686" y="84" width="44" height="6" rx="3"/>
+<text class="fsoft" x="544" y="232" font-size="26">answer</text>
+<rect class="wall" x="644" y="176" width="132" height="160" rx="8"/>
+<rect class="block" x="674" y="214" width="72" height="84" rx="6"/>
+<rect class="idle" x="686" y="234" width="48" height="6" rx="3"/>
+<rect class="mark" x="686" y="252" width="36" height="6" rx="3"/>
+<rect class="idle" x="686" y="270" width="44" height="6" rx="3"/>
+<path class="smark" d="M544 256L638 256" marker-end="url(#tip)"/>
+<path class="smark" d="M638 288L548 288" marker-end="url(#tip)"/>
+<rect class="wall" x="544" y="372" width="36" height="36" rx="18"/>
+<text class="fpaper b" x="562" y="399" font-size="26" text-anchor="middle">3</text>
+<text class="fink" x="544" y="444" font-size="26">The program</text>
+<text class="fink" x="544" y="478" font-size="26">reads the</text>
+<text class="fink" x="544" y="512" font-size="26">new file</text>
+</svg>

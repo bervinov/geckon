@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 504" width="900" height="504" role="img">
+<title>How an edit on the Mac shows up in a container</title>
+<style>text{font:13px system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif}.t{font-weight:600}.s{font-size:12px}.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;font-size:12px}.a{fill:none;stroke-width:1.5}.dash{stroke-dasharray:5 4}.halo,.svcH,.vmH,.linH,.hostH,.badH,.svcBH,.vmBH{paint-order:stroke;stroke-width:5px;stroke-linejoin:round}.bg{fill:#17181D;stroke:none}text{fill:#F5F5F7}.s{fill:#A8ACB7}.a{stroke:#F5F5F7}.h{fill:#F5F5F7}.cell{fill:#24262D}.halo{stroke:#17181D}.host{fill:#33363F;stroke:#757A86}.hostT{fill:#757A86}.hostC{stroke:#757A86}.hostH{stroke:#33363F}.svc{fill:#1D3557;stroke:#8FBAF3}.svcT{fill:#8FBAF3}.svcC{stroke:#8FBAF3}.svcH{stroke:#1D3557}.vm{fill:#1F3D31;stroke:#7FD3AF}.vmT{fill:#7FD3AF}.vmC{stroke:#7FD3AF}.vmH{stroke:#1F3D31}.lin{fill:#3A2F4D;stroke:#C9B3EE}.linT{fill:#C9B3EE}.linC{stroke:#C9B3EE}.linH{stroke:#3A2F4D}.bad{fill:#4F2319;stroke:#FF9A86}.badT{fill:#FF9A86}.badC{stroke:#FF9A86}.badH{stroke:#4F2319}.svcB{fill:#1A2A42;stroke:#8FBAF3}.svcBH{stroke:#1A2A42}.vmB{fill:#1C3229;stroke:#7FD3AF}.vmBH{stroke:#1C3229}</style>
+<defs><marker id="m" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="h"/></marker></defs>
+<rect width="900" height="504" rx="16" class="bg"/>
+<rect x="16" y="196" width="868" height="150" rx="8" class="svcB" style="stroke-opacity:.5"/>
+<path d="M95 76V490" class="a" style="stroke-width:1;opacity:.55"/>
+<path d="M270 76V490" class="a" style="stroke-width:1;opacity:.55"/>
+<path d="M465 76V490" class="a" style="stroke-width:1;opacity:.55"/>
+<path d="M650 76V490" class="a" style="stroke-width:1;opacity:.55"/>
+<path d="M815 76V490" class="a" style="stroke-width:1;opacity:.55"/>
+<path d="M98 118L267 118" class="a" marker-end="url(#m)"/>
+<text x="182.5" y="111" class="s halo" text-anchor="middle">saves a file</text>
+<path d="M273 148L462 148" class="a" marker-end="url(#m)"/>
+<text x="367.5" y="141" class="s halo" text-anchor="middle">an event</text>
+<path d="M468 178L647 178" class="a" marker-end="url(#m)"/>
+<text x="557.5" y="171" class="s halo" text-anchor="middle">counter + 1</text>
+<text x="28" y="214" class="t svcT svcBH">Why a server does not answer with old content</text>
+<rect x="315.0" y="222" width="300" height="44" rx="6" class="vm" />
+<text x="465.0" y="240" class="s" text-anchor="middle">before any message from the Mac: a request</text>
+<text x="465.0" y="256" class="s" text-anchor="middle">to a port, a docker command, a signal</text>
+<path d="M468 296L647 296" class="a" marker-end="url(#m)"/>
+<text x="557.5" y="289" class="s svcBH" text-anchor="middle">events still on their way</text>
+<path d="M468 330L812 330" class="a" marker-end="url(#m)"/>
+<text x="640.0" y="323" class="s svcBH" text-anchor="middle">and only then the message itself</text>
+<path d="M812 382L653 382" class="a" marker-end="url(#m)"/>
+<text x="732.5" y="375" class="s halo" text-anchor="middle">open(), stat()</text>
+<rect x="500.0" y="390" width="300" height="44" rx="6" class="lin" />
+<text x="650.0" y="408" class="s" text-anchor="middle">the same number: answer from memory</text>
+<text x="650.0" y="424" class="s" text-anchor="middle">another one: ask the Mac again</text>
+<path d="M468 470L812 470" class="a dash" marker-end="url(#m)"/>
+<text x="640.0" y="463" class="s halo" text-anchor="middle">geckon-helper: wake whoever watches the file (inotify)</text>
+<rect x="20.0" y="20" width="150" height="52" rx="8" class="host" />
+<text x="95.0" y="41.5" class="t" text-anchor="middle">an editor</text>
+<text x="95.0" y="59.5" class="s" text-anchor="middle">on the Mac</text>
+<rect x="200.0" y="20" width="140" height="52" rx="8" class="host" />
+<text x="270.0" y="41.5" class="t" text-anchor="middle">macOS</text>
+<text x="270.0" y="59.5" class="s" text-anchor="middle">kqueue, FSEvents</text>
+<rect x="380.0" y="20" width="170" height="52" rx="8" class="vm" />
+<text x="465.0" y="41.5" class="t" text-anchor="middle">share/edits.rs</text>
+<text x="465.0" y="59.5" class="s" text-anchor="middle">in the VM process</text>
+<rect x="575.0" y="20" width="150" height="52" rx="8" class="lin" />
+<text x="650.0" y="41.5" class="t" text-anchor="middle">counters</text>
+<text x="650.0" y="59.5" class="s" text-anchor="middle">in the memory of Linux</text>
+<rect x="745.0" y="20" width="140" height="52" rx="8" class="lin" />
+<text x="815.0" y="41.5" class="t" text-anchor="middle">a program</text>
+<text x="815.0" y="59.5" class="s" text-anchor="middle">in a container</text>
+</svg>

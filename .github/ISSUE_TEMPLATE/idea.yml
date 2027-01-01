@@ -1,0 +1,15 @@
+name: An idea
+description: What you miss in geckon
+labels: [enhancement]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What do you want to do
+      description: The task itself, not only the option you would add. Maybe there is a simpler way.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it now

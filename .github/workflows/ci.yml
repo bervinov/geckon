@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # the button in the Actions tab
+
+permissions:
+  contents: read
+
+jobs:
+  # GitHub's Macs are virtual machines themselves and cannot run another one inside, so the virtual machine
+  # of geckon does not start here. This job builds everything, runs the tests that do not need it and packs
+  # the archive. Run tests/check.sh (make check) on a real Mac before a release.
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            guest/build
+            target/release
+          key: macos-${{ hashFiles('Cargo.lock', 'guest/build.sh', 'guest/modules/kernel.sha256') }}
+      - run: brew install docker # only the command, the test of geckon use needs it
+      - run: sh vendor/update.sh --check # our copy of krun-devices is the crate from crates.io with the patch, nothing else
+      - run: cargo fmt --check && cargo fmt --check --manifest-path server/Cargo.toml
+      - run: cargo clippy --locked --no-deps --all-targets # to be read, not to fail: every new Rust brings new remarks
+      - run: make test
+      - run: make dist
+      - run: bash tests/use.sh
+      - run: bash tests/install.sh
+
+  # The eight small programs for Linux are kept built in git, next to their sources. This job builds them again and
+  # compares every byte. If they all differ at once, Alpine has probably updated its compiler: run the same command,
+  # look at the result and commit it.
+  programs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sh guest/modules/build.sh programs
+      - run: git diff --exit-code --stat guest
+
+  # geckon for a server. GitHub's Linux machines have the usual Docker, so the full check works here, for ARM and for Intel.
+  server:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: cargo clippy --locked --no-deps --all-targets --manifest-path server/Cargo.toml
+        if: matrix.os == 'ubuntu-24.04' # GitHub does not say whether the machines with ARM have clippy
+      - run: cargo build --release --locked --manifest-path server/Cargo.toml
+      - run: cargo test --locked --manifest-path server/Cargo.toml
+      - name: Swap, where the memory of sleeping projects goes
+        run: sudo sh -c 'fallocate -l 2G /geckon.swap && chmod 600 /geckon.swap && mkswap /geckon.swap && swapon /geckon.swap'
+      - run: sudo sh tests/server.sh server/target/release/geckon

@@ -1,0 +1,42 @@
+name: release
+
+# Push a tag like v0.3.0 to get a draft release with the archive, its sha256 and the source code of the GPL parts.
+# Look at the draft, try the archive on a real Mac and publish it by hand.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+  artifact-metadata: write
+
+jobs:
+  # The virtual machine does not start on GitHub's Macs, see ci.yml. Run make check on a real Mac before the tag.
+  release:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tag matches the version in Cargo.toml
+        run: test "$TAG" = "v$(make -s version)"
+      - name: The address of the repository and the other blanks are filled in
+        # [R] keeps this line working even if OWNER is replaced in all files at once.
+        run: "! grep -rnI 'OWNE[R]/\\|{{' *.md docs install.sh packaging/geckon.rb guest/build.sh"
+      - run: make test
+      - run: make dist sources
+      - run: bash tests/install.sh
+      # Anyone can check where the archive was built: gh attestation verify FILE --repo bervinov/geckon
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: target/geckon-*.tar*
+      - name: Draft of the release
+        run: |
+          # GitHub shows every line break of the notes, so the lines of a paragraph are joined.
+          awk -v version="${TAG#v}" '/^## / { ours = index($0, version) } ours && !/^## /' CHANGELOG.md |
+            awk '{ more = $0 != "" && !/^- / && last != ""; sub(/^ +/, ""); printf "%s%s", (NR == 1 ? "" : more ? " " : "\n"), $0; last = $0 } END { print "" }' >notes.md
+          gh release create "$TAG" --draft --verify-tag --title "geckon ${TAG#v}" --notes-file notes.md target/geckon-*.tar* target/geckon.rb

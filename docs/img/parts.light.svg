@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 604" width="800" height="604" role="img">
+<title>Two programs of geckon work on the Mac. In the second one runs Linux, with Docker and your projects in it.</title>
+<style>.card{fill:#F5F5F7}.line{fill:#D5D7DD}.mark{fill:#0F1014}.wall{fill:#33363F}.roof{fill:#0F1014}.night{fill:#0F1014}.lamp{fill:#FFBE33}.bar{fill:#33363F}.idle{fill:#9A9EA9}.ground{fill:#E3E4E9}.block{fill:#FFFFFF}.fink{fill:#0F1014}.fsoft{fill:#565A64}.fmark{fill:#0F1014}.fdusk{fill:#0F1014}.fdawn{fill:#A8ACB7}.fpaper{fill:#F5F5F7}.ssoft{fill:none;stroke:#565A64;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.sline{fill:none;stroke:#D5D7DD;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.smark{fill:none;stroke:#0F1014;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.slamp{fill:none;stroke:#FFBE33;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}.b{font-weight:600}.m{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace}</style>
+<defs><marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1L9 5L1 9z" fill="#0F1014"/></marker></defs>
+<rect class="card" width="800" height="604" rx="16"/>
+<rect class="block" x="32" y="28" width="220" height="88" rx="10"/>
+<text class="fink" x="142" y="64" font-size="28" text-anchor="middle">docker,</text>
+<text class="fink" x="142" y="98" font-size="28" text-anchor="middle">Compose</text>
+<path class="smark" d="M72 122L72 176" marker-end="url(#tip)"/>
+<text class="fsoft" x="90" y="158" font-size="26">commands</text>
+<rect class="block" x="288" y="28" width="220" height="88" rx="10"/>
+<text class="fink" x="398" y="64" font-size="28" text-anchor="middle">browser,</text>
+<text class="fink" x="398" y="98" font-size="28" text-anchor="middle">programs</text>
+<path class="smark" d="M328 122L328 176" marker-end="url(#tip)"/>
+<text class="fsoft" x="346" y="158" font-size="26">requests</text>
+<rect class="block" x="548" y="28" width="220" height="88" rx="10"/>
+<text class="fink" x="658" y="64" font-size="28" text-anchor="middle">folders with</text>
+<text class="fink" x="658" y="98" font-size="28" text-anchor="middle">your code</text>
+<path class="smark" d="M588 122L588 176" marker-end="url(#tip)"/>
+<text class="fsoft" x="606" y="158" font-size="26">files</text>
+<rect class="ground" x="32" y="184" width="220" height="252" rx="10"/>
+<text class="fink b" x="52" y="224" font-size="30">geckon</text>
+<text class="fsoft" x="52" y="264" font-size="26">takes the</text>
+<text class="fsoft" x="52" y="298" font-size="26">commands,</text>
+<text class="fsoft" x="52" y="332" font-size="26">puts projects</text>
+<text class="fsoft" x="52" y="366" font-size="26">to sleep and</text>
+<text class="fsoft" x="52" y="400" font-size="26">wakes them</text>
+<rect class="ground" x="288" y="184" width="480" height="392" rx="10"/>
+<text class="fink b" x="308" y="224" font-size="30">Virtual machine</text>
+<text class="fsoft" x="308" y="262" font-size="26">network, Mac folders, disk</text>
+<rect class="wall" x="308" y="284" width="440" height="272" rx="8"/>
+<text class="fpaper b" x="328" y="326" font-size="28">Linux</text>
+<text class="fpaper" x="728" y="326" font-size="26" text-anchor="end">Docker Engine</text>
+<rect class="night" x="328" y="350" width="91" height="100" rx="6"/>
+<text class="fpaper" x="373.5" y="484" font-size="26" text-anchor="middle">api</text>
+<rect class="night" x="431" y="350" width="91" height="100" rx="6"/>
+<text class="fpaper" x="476.5" y="484" font-size="26" text-anchor="middle">blog</text>
+<rect class="lamp" x="534" y="350" width="91" height="100" rx="6"/>
+<text class="fpaper" x="579.5" y="484" font-size="26" text-anchor="middle">shop</text>
+<rect class="night" x="637" y="350" width="91" height="100" rx="6"/>
+<text class="fpaper" x="682.5" y="484" font-size="26" text-anchor="middle">site</text>
+<text class="fdawn" x="328" y="532" font-size="26">your projects</text>
+<path class="smark" d="M258 400L302 400" marker-end="url(#tip)"/>
+<path class="smark" d="M302 520L260 520" marker-end="url(#tip)"/>
+<rect class="block" x="32" y="464" width="220" height="112" rx="10"/>
+<text class="fink b" x="46" y="508" font-size="30">One file</text>
+<text class="fsoft" x="46" y="548" font-size="26">images, data</text>
+</svg>

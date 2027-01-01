@@ -1,0 +1,135 @@
+#!/bin/sh
+# Lets containers finish: dockerd stops them itself on SIGTERM.
+containers=/sys/fs/cgroup/docker
+now() { cut -d. -f1 /proc/uptime; }
+stop() { # pid
+    kill "$1"
+    while [ -d "/proc/$1" ] && read -r end </run/stopping && [ "$(now)" -lt "$end" ]; do sleep .1; done
+}
+docker() { timeout 20 docker "$@"; } # dockerd may have hung, and we still have to shut down
+promise() { # how many more seconds to wait, here and on the Mac, and for whom: geckon stop names them (see geckon-ctl)
+    { echo $(($(now) + $1)); echo "$running"; } >/run/stopping.new; mv /run/stopping.new /run/stopping
+}
+more() { since=$(now); promise $((wait + 70)); } # work goes on: one more minute, then Docker ends the rest
+
+working() { # folders of the containers that are still finishing
+    grep -lsx 0 /dev/null $(grep -ls 'populated 1' $(echo "$hearing" | sed 's:$:/cgroup.events:') | sed 's:events$:freeze:') | sed 's:/cgroup.freeze$::'
+}
+written() { cat $(find $busy -name cgroup.procs) | sed 's:.*:/proc/&/io:' | xargs -r grep -sH ^wchar; }
+writing() { # is anybody writing files: over 16 KB in a second, waiting for the disk (D) or in fsync, fdatasync, msync
+    for fd in $({ written; sleep 1; written; } | awk '{ sub("io:.*", "fd", $1) } $1 in old && $2 - old[$1] > 16384 { print $1 } { old[$1] = $2 }'); do
+        ls -l "$fd" | grep '^l.w.* -> /' | grep -qv ' -> /dev/' && return # and this one writes not only to its log
+    done
+    cat $(find $busy -name cgroup.threads) | sed 's:.*:/proc/&/stat /proc/&/syscall:' | xargs -r cat 2>/dev/null | grep -qE '[)] D |^(82|83|227) 0x'
+}
+fill() { # a minute at most. End the whole group: the shell alone would leave its dd to take the disk from containers
+    echo "fill $*" | setsid /etc/geckon-ctl & filling=$!
+    (sleep 60; kill -9 -$filling) & wait $filling; kill $!
+}
+room() { awk '/^MemAvailable/ { print int($2 / 1280) }' /proc/meminfo; } # MB, with a margin of one fifth
+
+# dockerd kills a container that has not finished in 10 seconds (or stop_grace_period), even if it is Redis or a
+# database writing its data while the disk of a busy Mac has stalled. containerd delivers signals to containers: while
+# somebody writes it is stopped, and the order to kill waits, a minute at most. It must not be stopped before the 5th
+# second: it also delivers the request to finish. Never stop dockerd: it reads logs, and a talkative one would hang.
+#
+# The memory of those that slept is in swap. When stopped, Redis visits all keys in no order, page by page that takes
+# minutes, and together they also take memory from each other. So they wait frozen until all their memory is read
+# back in a row, that is fast. Those that got no room wait until the others finish, but not longer than 20 seconds.
+guard() { # MB in swap and ids of the containers that slept, from the smallest to the largest
+    begin=$(now) since=$(now) quiet=5
+    # First the file: it disappears when the last ones are already thawed, and working will see them after that.
+    while loading=$(ls /run/filling); busy=$(working); [ -n "$loading$busy$*" ]; do
+        [ $(($(now) - since)) -lt 60 ] || break
+        if [ -e /run/filling ]; then
+            more; quiet=0; sleep .2
+        elif [ $# -gt 0 ] && { [ $quiet -ge 3 ] || [ $(($(now) - since)) -ge 20 ] || [ "$1" -lt "$(room)" ]; }; then
+            : >/run/filling; room=$(room) next=; [ $room -lt 2000 ] || room=2000 # the first must not wait for the last
+            while [ $# -gt 0 ] && { [ -z "$next" ] || [ "$1" -lt $room ]; }; do next="$next $2" room=$((room - $1)); shift 2; done
+            { fill $next; for id in $next; do echo 0 >"$containers/$id/cgroup.freeze"; done; rm /run/filling; } &
+        elif [ -n "$busy" ] && writing; then
+            quiet=0
+        else
+            quiet=$((quiet + 1))
+        fi
+        [ $(($(now) - begin)) -ge 5 ] || continue
+        if [ $# -eq 0 ] && [ $quiet -ge 5 ]; then
+            kill -CONT $containerd
+        else
+            # If the Mac itself is shutting down, it may not wait. Let at least the others have their data on the disk.
+            [ -e /run/saving ] || { : >/run/saving; more; sync & }
+            kill -STOP $containerd
+        fi
+    done
+    kill -CONT $containerd
+}
+
+promise 60
+# We take no more commands from the Mac: a project put to sleep in the middle of a shutdown could not save its data.
+# The program will see the connections it already has through to the end.
+pkill -x geckon-docker
+
+wait=20
+running=$(docker ps --no-trunc --format '{{.ID}} {{.Names}}')
+# A new Docker is downloaded and will replace this one. It must see the same containers and volumes (see geckon-update).
+[ ! -e /var/lib/geckon-update/ready ] || {
+    docker info -f '{{.Images}} {{.DockerRootDir}}' && docker ps -aq --no-trunc && docker volume ls -q && known=yes
+} >/var/lib/geckon-update/known
+if [ -n "$running" ]; then
+    ids=$(echo "$running" | cut -d' ' -f1)
+    # Every container gets the time it asked for (stop_grace_period), usually 10 seconds. If it asked to wait
+    # forever, we wait 10 minutes. dockerd spends 10 more seconds on those that had to be killed.
+    mains=$(docker inspect -f '{{.State.Pid}} {{.ID}} {{.Config.StopTimeout}} {{.Config.StopSignal}}' $ids)
+    wait=$(echo "$mains" | awk '{ time = $3 + 0; if (time < 0) time = 600; if (time > most) most = time } END { print (most > 10 ? most : 10) + 10 }')
+    promise $((wait + 60))
+    # We wait longer only for a main program that will hear the request: from the others the kernel hides it
+    # (sig_ignored). While a program waits for a signal in rt_sigtimedwait (137), the signal is in no mask, and that
+    # is how tini and dumb-init wait. So we look at the call and at the masks, and more than once: one sign is enough.
+    hears() { # process number and signal
+        case $2 in ('' | *TERM | 15) ;; (*) return 0;; esac
+        call=; read -r call _ <"/proc/$1/syscall"
+        [ "$call" = 137 ] || grep -qE '^Sig(Blk|Ign|Cgt).*[4-7c-f]...$' "/proc/$1/status"
+    }
+    hearing=$(for try in 1 2 3; do
+        echo "$mains" | while read -r pid id _ signal; do hears "$pid" "$signal" && echo "$containers/$id"; done; sleep .01
+    done 2>/dev/null | sort -u)
+    # dockerd would take off the pause itself, from all at once. Do it earlier and freeze those with memory in swap.
+    for pass in 1 2; do # the last pause from the Mac could still be on its way
+        paused=$(docker ps -q --filter status=paused) && [ -n "$paused" ] && docker unpause $paused >/dev/null
+    done
+    asleep=$(for id in $ids; do
+        size=$(($(cat "$containers/$id/memory.swap.current" || echo 0) >> 20)) # may have just finished on its own
+        case $hearing in (*$id*) [ $size -ge 16 ] && echo 1 >"$containers/$id/cgroup.freeze" && echo $size "$id";; esac
+    done | sort -n)
+fi
+promise "$wait"
+# Containers that will not hear the request are ended by the helper at once, not after 10 seconds, just as for docker
+# stop (see geckon-helper.c). It closes its output once it is watching, so we go on only when all of them are watched.
+# Without the marks nobody is hurried: a deaf one waits for its neighbors that are still finishing their work.
+/etc/geckon-helper leave "$(echo "$mains" | awk '$1 { print $2 }')" &&
+    begun=$(while read -r farewell; do [ -z "$farewell" ] || /etc/geckon-helper stop "$farewell" & done </run/farewells)
+containerd=$(cat /run/engine/containerd 2>/dev/null)
+guard $asleep 2>/dev/null & guard=$!
+: >/run/engine/stop # up to this line a crashed dockerd still came back, and docker waited for it (see geckon-engine)
+pid=$(cat /run/engine/dockerd 2>/dev/null) && stop "$pid"
+kill $guard 2>/dev/null; kill -CONT $containerd 2>/dev/null
+# dockerd crashed and did not come back, or live-restore is on in daemon.json: it is gone, but the containers are not.
+# We ask them to finish themselves, with the same signal as dockerd.
+left() { grep -ls 'populated 1' $containers/*/cgroup.events | sed -nE 's:.*/([0-9a-f]{64})/.*:\1:p'; }
+if [ -n "$(left)" ]; then
+    promise 40
+    for id in $(left); do
+        signal=$(sed -n 's/.*"StopSignal":"\([^"]*\)".*/\1/p' "/var/lib/docker/containers/$id/config.v2.json")
+        echo 0 >"$containers/$id/cgroup.freeze"
+        kill -s "${signal:-TERM}" "$(cat "/run/docker/containerd/daemon/io.containerd.runtime.v2.task/moby/$id/init.pid")"
+    done
+    i=0; while [ -n "$(left)" ] && [ $i -lt 100 ]; do sleep .1; i=$((i + 1)); done
+fi
+promise 20; containerd=$(cat /run/engine/containerd 2>/dev/null) && stop "$containerd"
+[ -z "$known" ] || [ -d "/proc/$pid" ] || [ -d "/proc/$containerd" ] || sh /etc/geckon-update settle
+# After this init would wait two seconds for something that is already gone. Any program that keeps a file on
+# the disk open, as socat does its log, would not let the disk close, so we kill everybody except ourselves.
+kill -9 -1
+sync
+i=0; until mount -o remount,ro / 2>/dev/null || [ $i -ge 40 ]; do sleep .05; i=$((i + 1)); done
+poweroff -f

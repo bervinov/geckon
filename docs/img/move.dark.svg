@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 476" width="800" height="476" role="img">
+<title>What geckon import copies</title>
+<style>.card{fill:#17181D}.line{fill:#3A3D46}.mark{fill:#F5F5F7}.wall{fill:#3F434D}.roof{fill:#9A9EA9}.night{fill:#0F1014}.lamp{fill:#FFBE33}.bar{fill:#D3D5DC}.idle{fill:#757A86}.ground{fill:#24262D}.block{fill:#33363F}.fink{fill:#F5F5F7}.fsoft{fill:#A8ACB7}.fmark{fill:#F5F5F7}.fdusk{fill:#0F1014}.fdawn{fill:#A8ACB7}.fpaper{fill:#F5F5F7}.ssoft{fill:none;stroke:#A8ACB7;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.sline{fill:none;stroke:#3A3D46;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.smark{fill:none;stroke:#F5F5F7;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.slamp{fill:none;stroke:#FFBE33;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}.b{font-weight:600}.m{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace}</style>
+<defs><marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1L9 5L1 9z" fill="#F5F5F7"/></marker></defs>
+<rect class="card" width="800" height="476" rx="16"/>
+<text class="fink b" x="32" y="60" font-size="30">Your old Docker</text>
+<text class="fink b" x="768" y="60" font-size="30" text-anchor="end">geckon</text>
+<rect class="block" x="32" y="84" width="400" height="60" rx="8"/>
+<text class="fink" x="52" y="124" font-size="28">images</text>
+<path class="smark" d="M444 114L548 114" marker-end="url(#tip)"/>
+<rect class="wall" x="560" y="84" width="208" height="60" rx="8"/>
+<text class="fpaper b" x="664" y="124" font-size="28" text-anchor="middle">copied</text>
+<rect class="block" x="32" y="160" width="400" height="60" rx="8"/>
+<text class="fink" x="52" y="200" font-size="28">volumes with names</text>
+<path class="smark" d="M444 190L548 190" marker-end="url(#tip)"/>
+<rect class="wall" x="560" y="160" width="208" height="60" rx="8"/>
+<text class="fpaper b" x="664" y="200" font-size="28" text-anchor="middle">copied</text>
+<rect class="block" x="32" y="236" width="400" height="60" rx="8"/>
+<text class="fink" x="52" y="276" font-size="28">containers</text>
+<path class="ssoft" d="M444 266L488 266"/>
+<path class="ssoft" d="M488 252L488 280"/>
+<text class="fsoft" x="520" y="276" font-size="28">start them again</text>
+<rect class="block" x="32" y="312" width="400" height="60" rx="8"/>
+<text class="fink" x="52" y="352" font-size="28">volumes without a name</text>
+<path class="ssoft" d="M444 342L488 342"/>
+<path class="ssoft" d="M488 328L488 356"/>
+<text class="fsoft" x="520" y="352" font-size="28">stay there</text>
+<rect class="block" x="32" y="388" width="400" height="60" rx="8"/>
+<text class="fink" x="52" y="428" font-size="28">files inside containers</text>
+<path class="ssoft" d="M444 418L488 418"/>
+<path class="ssoft" d="M488 404L488 432"/>
+<text class="fsoft" x="520" y="428" font-size="28">stay there</text>
+</svg>

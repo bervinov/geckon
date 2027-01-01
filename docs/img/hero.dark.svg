@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 476" width="800" height="476" role="img">
+<title>Four projects are up. One is in use. Three are asleep, and their memory is on disk.</title>
+<style>.card{fill:#17181D}.line{fill:#3A3D46}.mark{fill:#F5F5F7}.wall{fill:#3F434D}.roof{fill:#9A9EA9}.night{fill:#0F1014}.lamp{fill:#FFBE33}.bar{fill:#D3D5DC}.idle{fill:#757A86}.ground{fill:#24262D}.block{fill:#33363F}.fink{fill:#F5F5F7}.fsoft{fill:#A8ACB7}.fmark{fill:#F5F5F7}.fdusk{fill:#0F1014}.fdawn{fill:#A8ACB7}.fpaper{fill:#F5F5F7}.ssoft{fill:none;stroke:#A8ACB7;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.sline{fill:none;stroke:#3A3D46;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.smark{fill:none;stroke:#F5F5F7;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.slamp{fill:none;stroke:#FFBE33;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}.b{font-weight:600}.m{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace}</style>
+<defs><marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1L9 5L1 9z" fill="#F5F5F7"/></marker><filter id="glow" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="14"/></filter></defs>
+<rect class="card" width="800" height="476" rx="16"/>
+<rect class="block" x="289" y="26" width="400" height="56" rx="28"/>
+<text class="fink m" x="489" y="62" font-size="26" text-anchor="middle">http://shop.localhost</text>
+<path class="smark" d="M489 88L489 118" marker-end="url(#tip)"/>
+<rect class="roof" x="20" y="126" width="760" height="20" rx="4"/>
+<rect class="wall" x="32" y="146" width="736" height="194"/>
+<rect class="roof" x="0" y="340" width="800" height="4"/>
+<rect class="night" x="57" y="170" width="152" height="104" rx="6"/>
+<text class="fdawn" x="133" y="231.1" font-size="26" text-anchor="middle">asleep</text>
+<text class="fpaper b" x="133" y="316" font-size="30" text-anchor="middle">api</text>
+<rect class="block" x="57" y="364" width="152" height="52" rx="8"/>
+<text class="fink" x="133" y="400" font-size="28" text-anchor="middle">516 MB</text>
+<rect class="night" x="235" y="170" width="152" height="104" rx="6"/>
+<text class="fdawn" x="311" y="231.1" font-size="26" text-anchor="middle">asleep</text>
+<text class="fpaper b" x="311" y="316" font-size="30" text-anchor="middle">blog</text>
+<rect class="block" x="235" y="364" width="152" height="52" rx="8"/>
+<text class="fink" x="311" y="400" font-size="28" text-anchor="middle">81 MB</text>
+<rect class="lamp" x="413" y="170" width="152" height="104" rx="6" filter="url(#glow)" opacity=".5"/>
+<rect class="lamp" x="413" y="170" width="152" height="104" rx="6"/>
+<text class="fdusk b" x="489" y="231.1" font-size="26" text-anchor="middle">in use</text>
+<text class="fpaper b" x="489" y="316" font-size="30" text-anchor="middle">shop</text>
+<rect class="night" x="591" y="170" width="152" height="104" rx="6"/>
+<text class="fdawn" x="667" y="231.1" font-size="26" text-anchor="middle">asleep</text>
+<text class="fpaper b" x="667" y="316" font-size="30" text-anchor="middle">site</text>
+<rect class="block" x="591" y="364" width="152" height="52" rx="8"/>
+<text class="fink" x="667" y="400" font-size="28" text-anchor="middle">373 MB</text>
+<text class="fsoft" x="57" y="452" font-size="26">Their memory is on disk until the next request</text>
+</svg>

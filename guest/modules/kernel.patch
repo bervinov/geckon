@@ -1,0 +1,3389 @@
+Changes to the kernel itself, against Linux 7.3.11.
+
+1. arch/arm64: when the kernel does not sign its own return addresses, do not switch the key of
+   the program at every entry and exit, install it with the other keys on a context switch.
+2. arch/arm64/kernel/vdso: programs built with musl older than 1.2.6 find the clock functions
+   only through DT_HASH.
+3. kexec and resolve_btfids: two patches of Alpine Linux 3.25.1 (main/linux-lts, 0003 by Natanael
+   Copa and 0007 by Aelin Reidel). The others in that recipe are not for arm64.
+4. arch/arm64/kernel/syscall.c, sys.c, sys32.c, kernel/seccomp.c: the tables of system calls have 512 entries
+   and a plain mask keeps the number inside of them even when the CPU guesses it wrong. The usual way,
+   array_index_nospec(), needs the CSDB instruction, 36 cycles on Apple M4, twice for every call of a container.
+   A call that the seccomp filter always allows is found before its arguments are copied for the filter.
+5. arch/arm64/lib/copy_*.S: a copy of 1 KB or more from or to a program goes in pairs of registers, 128 bytes at a
+   time and to an aligned place. The kernel used only instructions that obey the rights of the program, and those
+   take 8 bytes each. The price: memory that a program maps for execution only can be read by the system calls of
+   that same program. Addresses of the kernel stay out of reach as before, and a processor with keys or tags of
+   memory (POE, GCS, MTE) copies in the old way, so that they hold.
+6. arch/arm64/include/asm/pointer_auth.h, arch/arm64/kernel/process.c: the ten registers with the keys of a program are
+   written at a switch only if the next program has other keys. Threads and forked children have the same ones.
+7. kernel/sched: three things that every switch did for nothing: a structure filled for a task that must not move, which
+   is rare, the time of a task counted twice at the same moment, and the whole path of the deadline server when it
+   only waits and its budget is not over.
+8. mm/memcontrol.c: an object that a container allocates or frees is charged without calls and locked instructions when
+   this CPU has already prepaid memory for that container. The CPU also keeps a small reserve of references to the
+   container and returns it together with the prepaid memory. The sums, the limits and the moment when a removed
+   container disappears are the same.
+9. mm/usercopy.c: the check of every copy between the kernel and a program starts with the largest region of memory, where
+   nearly all objects are, instead of a search through the list of regions. What is checked is the same.
+10. include/net/sock.h: a connection keeps one accounted page instead of returning it after every message and asking for
+   it again before the next one, while all connections together have less than some 4 MB.
+11. net/core/sock.c, drivers/net/veth.c, net/bridge/br_device.c: containers of one network send each other TCP packets of up
+   to 512 KB instead of 64 KB. Only when nothing but veth and the bridge is on the way: with a gateway, an address of the
+   machine itself or a card with a lower limit in the bridge it stays at 64 KB. A limit set by hand is used as it is.
+12. fs/pipe.c: a write of 32 KB or more to a pipe takes and fills its pages before it takes the lock of the pipe, so the
+   writer and the reader copy at the same time instead of in turn. A shorter write goes in the old way, so one of up to 4096
+   bytes stays whole, and a longer one that has room in the pipe still lies there in one piece.
+13. fs/splice.c, include/linux/splice.h: sendfile() and copy_file_range() from file to file take up to 1 MB at a time instead
+   of 64 KB, so a copy to a folder of the Mac needs up to 16 times fewer requests. The larger ring lives only during the
+   call. Sockets and pipes get their data as before.
+14. mm/compaction.c: when all memory is to be compacted (compact_memory), the search for room looks at every page of a block.
+   After five blocks without any it looked at one page in 32 only, the aligned one, which the allocator gives away first, so
+   it missed nearly all holes and memory that was free could not go back to the Mac.
+15. fs/namei.c: the file system is told that a name is looked up for mkdir(), with LOOKUP_DIRECTORY. The driver of the
+   folders of the Mac then does not ask the Mac about it: the Mac itself refuses a name that exists. If the file system is
+   read-only, the name is looked up with LOOKUP_REVAL, or mkdir -p there would get EROFS instead of EEXIST.
+16. mm/huge_memory.c: a program gets huge pages when it has 8 MB of its own memory, or at once if it asks for them with
+   MADV_HUGEPAGE. The first byte of a huge page takes all its 2 MB from the Mac, and small programs never fill them.
+   huge_memory.huge_after_mb=0 on the kernel command line, or the same in /sys/module, gives them to all, as in Linux.
+17. net/core/sock.c, lib/iov_iter.c, arch/arm64/lib/copy_*.S: what a program sends out of this machine is copied without
+   pairs of registers (item 5). The Mac reads it next, on another processor, and after the fast copy that takes a tenth
+   longer. Such connections get the mark of the device feature tx-nocache-copy, which had no effect on arm64.
+18. mm/page_reporting.c: a free block of 2 MB or more goes back to the Mac only after it has been free for 10 seconds, in
+   Linux after two at most. What a program has just freed, the next one mostly takes right away, and to fill a page that
+   Linux still has is four times faster than to get one from the Mac. Zero in page_reporting_rest_ms gives back everything.
+19. mm/mm_init.c, mm/page_alloc.c, arch/arm64/mm/mmu.c, include/linux/lazy_memmap.h: Linux describes every page of 4 KB with
+   64 bytes and maps it with 8 more, and it writes all of that at boot: 216 MB for a machine of 12 GB, although most of
+   them never needs its memory. With lazy_memmap=on on the kernel command line it does so for 4 MB at a time, once the free
+   lists have nothing for a request. Until then that memory counts as free but stays out of the lists, so MemTotal, MemFree
+   and all limits are the same as before. pfn_to_online_page() does not show it to those who look for pages by their number.
+   kexec and hibernation write to memory that they did not ask for, so the setting needs both of them off, and nobody here
+   uses them. Without lazy_memmap=on nothing changes. The idea to describe memory on demand is from 2013, Robin Holt and
+   Nathan Zimmer of SGI: they wanted to boot faster and kept such pages in the free lists.
+20. fs/ext4/move_extent.c: a file that has given its blocks away (EXT4_IOC_MOVE_EXT, e4defrag does it with a temporary file)
+   counts that as a change and forgets its old pages. Ready code for programs for Intel (geckon_x86.c) relies on that counter.
+21. kernel/locking/qspinlock.c: a lock of the kernel goes to whoever is running and not to the first in a fair queue, as x86
+   does it in a guest (virt_spin_lock). Each processor of this Linux is a thread of the Mac, and a busy Mac stops it for
+   milliseconds. When that happens to the first in the queue, all the others wait although the lock is free. In a build with
+   gcc on 12 processors 82 % of them stood like that at the lock of the page lists of their container. Without the queue the
+   same build did 26 billion instructions a second instead of 0.7, with a fifth of the energy for each. The price: nobody is
+   promised a turn, and at a lock that is never free one processor may wait up to 0.7 s, against 0.3 s in the queue.
+   qspinlock.fair=1 on the kernel command line, or the same in /sys/module, brings the queue back. Others have described this
+   trouble before us: microsandbox issue 2450 on the Mac, WSL issue 42200 on Windows for arm64.
+22. fs/pipe.c, include/linux/pipe_fs_i.h: a pipe with a name can be told to open like one without a name (PIPE_IOC_ANONYMOUS),
+   without waiting for the other end. docker exec -i gives the pipes of dockerd to the command itself, see runc.c, and the
+   command may open /dev/stdin when dockerd has said everything and left.
+23. kernel/rcu/tree.c: rcu_barrier() hurries the grace period that it waits for. The network of a container is taken apart with
+   two such waits, 31 ms of the 100 that docker run --rm lasts, while the CPUs have been asleep all along and there was nobody
+   to wait for. To hurry always (rcutree.jiffies_till_first_fqs=0) makes programs start 7 % slower, so only here.
+24. mm/page_reporting.c, mm/page_alloc.c: memory of a program that has ended goes to the Mac at once, not in 10 seconds. How much
+   to keep for the next one is learned from mistakes: when a program takes a block that the Mac already has, and another block was
+   given away before its time, one more is kept from then on. A block that has rested for 10 seconds for nothing makes it one less.
+   After every 128 MB the reserves of the CPUs go too: up to 100 MB of what the program has freed stay there, and idle CPUs keep it.
+25. fs/pipe.c, include/linux/pipe_fs_i.h: a long write into a pipe takes the pages that the reader has just emptied, not new ones.
+   The price: a pipe with long writes keeps up to 64 KB while it is open.
+26. arch/arm64/include/asm/pgtable.h, arch/arm64/mm/init.c: four zero pages in a row instead of one. Memory that nobody has written
+   to is seen as the same 4 KB again and again, and a way of the L1 cache of Apple's cores is 16 KB: the lines moved at each reading.
+27. fs/ext4/namei.c: a name in a plain folder is compared by its length first, without the structure for encrypted names.
+28. mm/memory.c: a program that fills its memory in a row gets it in pieces of up to 256 KB. More than 16 KB at once is given only
+   where four times as much right before it is already there, so the others take no more memory than before.
+29. net/ipv4, net/netfilter, include/linux/tcp.h, include/net/tcp.h: neighbours on one bridge hand TCP segments straight to each
+   other's sockets, see "the door between neighbours" in tcp_ipv4.c. tcp_door=0 leaves them on the bridge. And a socket of a
+   neighbour keeps not more than 1 MB on the way: what waits there only falls out of the cache.
+30. kernel/seccomp.c: to a system call that is newer than the filter of Docker (above 466) a program hears ENOSYS, not EPERM. runc
+   sees to that itself, crun does not, and libc and programs try the old way only after ENOSYS.
+
+--- a/arch/arm64/kernel/entry.S
++++ b/arch/arm64/kernel/entry.S
+@@ -234,7 +234,7 @@
+ 	ldr	x0, [tsk, THREAD_SCTLR_USER]
+ 	check_mte_async_tcf x22, x23, x0
+ 
+-#ifdef CONFIG_ARM64_PTR_AUTH
++#ifdef CONFIG_ARM64_PTR_AUTH_KERNEL
+ alternative_if ARM64_HAS_ADDRESS_AUTH
+ 	/*
+ 	 * Enable IA for in-kernel PAC if the task had it disabled. Although
+@@ -268,9 +268,11 @@
+ 	isb
+ 	b	1f
+ alternative_else_nop_endif
++#ifdef CONFIG_ARM64_PTR_AUTH_KERNEL
+ alternative_if ARM64_HAS_ADDRESS_AUTH
+ 	isb
+ alternative_else_nop_endif
++#endif
+ 1:
+ 
+ 	scs_load_current_base
+@@ -378,7 +380,7 @@
+ 	ldr	x0, [tsk, THREAD_SCTLR_USER]
+ 	clear_mte_async_tcf x0
+ 
+-#ifdef CONFIG_ARM64_PTR_AUTH
++#ifdef CONFIG_ARM64_PTR_AUTH_KERNEL
+ alternative_if ARM64_HAS_ADDRESS_AUTH
+ 	/*
+ 	 * IA was enabled for in-kernel PAC. Disable it now if needed, or
+--- a/arch/arm64/kernel/process.c
++++ b/arch/arm64/kernel/process.c
+@@ -708,11 +708,15 @@
+  */
+ void update_sctlr_el1(u64 sctlr)
+ {
++	u64 mask = SCTLR_USER_MASK;
++
+ 	/*
+ 	 * EnIA must not be cleared while in the kernel as this is necessary for
+ 	 * in-kernel PAC. It will be cleared on kernel exit if needed.
+ 	 */
+-	sysreg_clear_set(sctlr_el1, SCTLR_USER_MASK & ~SCTLR_ELx_ENIA, sctlr);
++	if (IS_ENABLED(CONFIG_ARM64_PTR_AUTH_KERNEL))
++		mask &= ~SCTLR_ELx_ENIA;
++	sysreg_clear_set(sctlr_el1, mask, sctlr);
+ 
+ 	/* ISB required for the kernel uaccess routines when setting TCF0. */
+ 	isb();
+@@ -759,7 +763,7 @@
+ 	entry_task_switch(next);
+ 	ssbs_thread_switch(next);
+ 	cntkctl_thread_switch(prev, next);
+-	ptrauth_thread_switch_user(next);
++	ptrauth_thread_switch_user(prev, next);
+ 	permission_overlay_switch(next);
+ 	gcs_thread_switch(next);
+ 
+--- a/arch/arm64/include/asm/pointer_auth.h
++++ b/arch/arm64/include/asm/pointer_auth.h
+@@ -74,6 +74,9 @@
+ static inline void ptrauth_keys_install_user(struct ptrauth_keys_user *keys)
+ {
+ 	if (system_supports_address_auth()) {
++		/* With in-kernel PAC the entry code switches this key. */
++		if (!IS_ENABLED(CONFIG_ARM64_PTR_AUTH_KERNEL))
++			__ptrauth_key_install_nosync(APIA, keys->apia);
+ 		__ptrauth_key_install_nosync(APIB, keys->apib);
+ 		__ptrauth_key_install_nosync(APDA, keys->apda);
+ 		__ptrauth_key_install_nosync(APDB, keys->apdb);
+@@ -127,9 +130,31 @@
+ 						 PR_PAC_ENABLED_KEYS_MASK);    \
+ 	} while (0)
+ 
+-#define ptrauth_thread_switch_user(tsk)                                        \
+-	ptrauth_keys_install_user(&(tsk)->thread.keys_user)
++/*
++ * Kernel threads do not use these registers, so they keep the keys of the last
++ * program. From program to program there is often nothing to write either:
++ * threads and forked children have the same keys, and a look at them is much
++ * cheaper than ten system registers.
++ */
++static __always_inline bool ptrauth_keys_differ(const struct ptrauth_keys_user *a,
++						const struct ptrauth_keys_user *b)
++{
++	return (a->apia.lo ^ b->apia.lo) | (a->apia.hi ^ b->apia.hi) |
++	       (a->apib.lo ^ b->apib.lo) | (a->apib.hi ^ b->apib.hi) |
++	       (a->apda.lo ^ b->apda.lo) | (a->apda.hi ^ b->apda.hi) |
++	       (a->apdb.lo ^ b->apdb.lo) | (a->apdb.hi ^ b->apdb.hi) |
++	       (a->apga.lo ^ b->apga.lo) | (a->apga.hi ^ b->apga.hi);
++}
+ 
++#define ptrauth_thread_switch_user(prev, next)                                 \
++	do {                                                                   \
++		if (!((next)->flags & PF_KTHREAD) &&                           \
++		    (((prev)->flags & PF_KTHREAD) ||                           \
++		     ptrauth_keys_differ(&(prev)->thread.keys_user,            \
++					 &(next)->thread.keys_user)))          \
++			ptrauth_keys_install_user(&(next)->thread.keys_user);  \
++	} while (0)
++
+ #else /* CONFIG_ARM64_PTR_AUTH */
+ #define ptrauth_enable()
+ #define ptrauth_prctl_reset_keys(tsk, arg)	(-EINVAL)
+@@ -137,7 +162,7 @@
+ #define ptrauth_get_enabled_keys(tsk)	(-EINVAL)
+ #define ptrauth_suspend_exit()
+ #define ptrauth_thread_init_user()
+-#define ptrauth_thread_switch_user(tsk)
++#define ptrauth_thread_switch_user(prev, next)
+ #endif /* CONFIG_ARM64_PTR_AUTH */
+ 
+ #ifdef CONFIG_ARM64_PTR_AUTH_KERNEL
+--- a/arch/arm64/kernel/vdso/Makefile
++++ b/arch/arm64/kernel/vdso/Makefile
+@@ -21,7 +21,7 @@
+ # potential future proofing if we end up with internal calls to the exported
+ # routines, as x86 does (see 6f121e548f83 ("x86, vdso: Reimplement vdso.so
+ # preparation in build-time C")).
+-ldflags-y := -shared -soname=linux-vdso.so.1 \
++ldflags-y := -shared --hash-style=both -soname=linux-vdso.so.1 \
+ 	     -Bsymbolic --build-id=sha1 -n $(btildflags-y)
+ 
+ ifdef CONFIG_LD_ORPHAN_WARN
+--- a/init/main.c
++++ b/init/main.c
+@@ -541,9 +541,11 @@
+ 	repair_env_string(param, val);
+ 
+ 	/* Handle bootloader identifier */
+-	for (int i = 0; bootloader[i]; i++) {
+-		if (strstarts(param, bootloader[i]))
+-			return 0;
++	if (!strstarts(param, "kexec_load_disabled=")) {
++		for (int i = 0; bootloader[i]; i++) {
++			if (strstarts(param, bootloader[i]))
++				return 0;
++		}
+ 	}
+ 
+ 	/* Handle obsolete-style parameters */
+--- a/kernel/kexec_core.c
++++ b/kernel/kexec_core.c
+@@ -1039,8 +1039,17 @@
+ 
+ struct kimage *kexec_image;
+ struct kimage *kexec_crash_image;
+-static int kexec_load_disabled;
++static int kexec_load_disabled = 1;
+ 
++static int __init kexec_load_disabled_setup(char *str)
++{
++	unsigned long disabled;
++	if (!kstrtoul(str, 0, &disabled))
++		kexec_load_disabled = disabled ? 1 : 0;
++	return 1;
++}
++__setup("kexec_load_disabled=", kexec_load_disabled_setup);
++
+ #ifdef CONFIG_SYSCTL
+ static int kexec_limit_handler(const struct ctl_table *table, int write,
+ 			       void *buffer, size_t *lenp, loff_t *ppos)
+--- a/tools/bpf/resolve_btfids/main.c
++++ b/tools/bpf/resolve_btfids/main.c
+@@ -1219,6 +1219,7 @@
+ {
+ 	s32 idx, new_proto_id, new_func_id, proto_id;
+ 	const char *param_name, *tag_name;
++	char *tmp_param_name, *tmp_tag_name;
+ 	const struct btf_param *params;
+ 	enum btf_func_linkage linkage;
+ 	char tmp_name[KSYM_NAME_LEN];
+@@ -1269,18 +1270,22 @@
+ 		if (strcmp(tag_name, DECL_TAG_KFUNC) == 0)
+ 			continue;
+ 
++		tmp_tag_name = strdup(tag_name);
+ 		idx = btf_decl_tag(t)->component_idx;
+ 
+ 		if (btf_kflag(t))
+-			err = btf__add_decl_attr(btf, tag_name, new_func_id, idx);
++			err = btf__add_decl_attr(btf, tmp_tag_name, new_func_id, idx);
+ 		else
+-			err = btf__add_decl_tag(btf, tag_name, new_func_id, idx);
++			err = btf__add_decl_tag(btf, tmp_tag_name, new_func_id, idx);
+ 
+ 		if (err < 0) {
+ 			pr_err("ERROR: resolve_btfids: failed to add decl tag %s for %s\n",
+-			       tag_name, tmp_name);
++			       tmp_tag_name, tmp_name);
++			free(tmp_tag_name);
+ 			return -EINVAL;
+ 		}
++
++		free(tmp_tag_name);
+ 	}
+ 
+ add_new_proto:
+@@ -1299,12 +1304,17 @@
+ 		if (is_kf_implicit_arg(btf, &params[i]))
+ 			break;
+ 		param_name = btf__name_by_offset(btf, params[i].name_off);
+-		err = btf__add_func_param(btf, param_name, params[i].type);
++		tmp_param_name = strdup(param_name);
++		if (!tmp_param_name)
++			return -ENOMEM;
++		err = btf__add_func_param(btf, tmp_param_name, params[i].type);
+ 		if (err < 0) {
+ 			pr_err("ERROR: resolve_btfids: failed to add param %s for %s\n",
+-			       param_name, kfunc->name);
++			       tmp_param_name, kfunc->name);
++			free(tmp_param_name);
+ 			return err;
+ 		}
++		free(tmp_param_name);
+ 		t = (struct btf_type *)btf__type_by_id(btf, proto_id);
+ 	}
+ 
+--- a/arch/arm64/kernel/syscall.c
++++ b/arch/arm64/kernel/syscall.c
+@@ -3,7 +3,7 @@
+ #include <linux/compiler.h>
+ #include <linux/context_tracking.h>
+ #include <linux/errno.h>
+-#include <linux/nospec.h>
++#include <linux/log2.h>
+ #include <linux/ptrace.h>
+ #include <linux/randomize_kstack.h>
+ #include <linux/syscalls.h>
+@@ -45,7 +45,15 @@
+ 
+ 	if (likely(scno < sc_nr)) {
+ 		syscall_fn_t syscall_fn;
+-		syscall_fn = syscall_table[array_index_nospec(scno, sc_nr)];
++
++		/*
++		 * geckon: the tables are padded to a power of two, so this mask
++		 * stays inside of them for any scno that the CPU speculates
++		 * with. array_index_nospec() compares instead and needs CSDB
++		 * after that, which takes 36 cycles on Apple M4.
++		 */
++		OPTIMIZER_HIDE_VAR(scno);
++		syscall_fn = syscall_table[scno & (roundup_pow_of_two(sc_nr) - 1)];
+ 		ret = __invoke_syscall(regs, syscall_fn);
+ 	} else {
+ 		ret = do_ni_syscall(regs, scno);
+--- a/arch/arm64/kernel/sys.c
++++ b/arch/arm64/kernel/sys.c
+@@ -57,7 +57,8 @@
+ #undef __SYSCALL
+ #define __SYSCALL(nr, sym)	[nr] = __arm64_##sym,
+ 
+-const syscall_fn_t sys_call_table[__NR_syscalls] = {
+-	[0 ... __NR_syscalls - 1] = __arm64_sys_ni_syscall,
++/* geckon: a power of two, see invoke_syscall() */
++const syscall_fn_t sys_call_table[roundup_pow_of_two(__NR_syscalls)] = {
++	[0 ... roundup_pow_of_two(__NR_syscalls) - 1] = __arm64_sys_ni_syscall,
+ #include <asm/syscall_table_64.h>
+ };
+--- a/arch/arm64/kernel/sys32.c
++++ b/arch/arm64/kernel/sys32.c
+@@ -126,7 +126,8 @@
+ #undef __SYSCALL
+ #define __SYSCALL(nr, sym)	[nr] = __arm64_##sym,
+ 
+-const syscall_fn_t compat_sys_call_table[__NR_compat32_syscalls] = {
+-	[0 ... __NR_compat32_syscalls - 1] = __arm64_sys_ni_syscall,
++/* geckon: a power of two, see invoke_syscall() */
++const syscall_fn_t compat_sys_call_table[roundup_pow_of_two(__NR_compat32_syscalls)] = {
++	[0 ... roundup_pow_of_two(__NR_compat32_syscalls) - 1] = __arm64_sys_ni_syscall,
+ #include <asm/syscall_table_32.h>
+ };
+--- a/kernel/locking/qspinlock.c
++++ b/kernel/locking/qspinlock.c
+@@ -18,6 +18,7 @@
+ #include <linux/cpumask.h>
+ #include <linux/percpu.h>
+ #include <linux/hardirq.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/prefetch.h>
+ #include <asm/byteorder.h>
+@@ -125,6 +126,31 @@
+ }
+ EXPORT_SYMBOL(queued_spin_release_traced);
+ #endif
++
++/*
++ * This kernel runs only as a guest, and the Mac takes processors away from it one at a time and for milliseconds. In the
++ * fair queue all the others then wait for the one whose turn it is, although the lock is free. So the lock goes to
++ * whoever is running. x86 does the same in a guest, see virt_spin_lock() in arch/x86/include/asm/qspinlock.h.
++ *
++ * With qspinlock.fair=1 on the command line, or 1 in /sys/module/qspinlock/parameters/fair at any time, the queue is back.
++ * Both kinds may wait for the same lock: without the queue it is taken only when the whole word is zero, that is when
++ * nobody is in the queue and nobody is about to get the lock from it.
++ */
++static bool fair __read_mostly;
++module_param(fair, bool, 0644);
++
++static __always_inline bool whoever_runs(struct qspinlock *lock)
++{
++	int val;
++
++	do {
++		if (READ_ONCE(fair))
++			return false; /* the queue, also for those who were already waiting without it */
++		val = atomic_cond_read_relaxed(&lock->val, !VAL || READ_ONCE(fair));
++	} while (val || !atomic_try_cmpxchg_acquire(&lock->val, &val, _Q_LOCKED_VAL));
++	return true;
++}
++#define virt_spin_lock		whoever_runs
+ 
+ #endif /* _GEN_PV_LOCK_SLOWPATH */
+ 
+--- a/kernel/seccomp.c
++++ b/kernel/seccomp.c
+@@ -352,7 +352,14 @@
+ {
+ 	if (unlikely(syscall_nr < 0 || syscall_nr >= bitmap_size))
+ 		return false;
+-	syscall_nr = array_index_nospec(syscall_nr, bitmap_size);
++	/*
++	 * geckon: the mask stays inside of the bitmap whatever syscall_nr the
++	 * CPU speculates with, see invoke_syscall() in arch/arm64.
++	 */
++	BUILD_BUG_ON(BITS_TO_LONGS(bitmap_size) * BITS_PER_LONG <
++		     roundup_pow_of_two(bitmap_size));
++	OPTIMIZER_HIDE_VAR(syscall_nr);
++	syscall_nr &= roundup_pow_of_two(bitmap_size) - 1;
+ 
+ 	return test_bit(syscall_nr, bitmap);
+ }
+@@ -1278,6 +1285,12 @@
+ 
+ 	switch (action) {
+ 	case SECCOMP_RET_ERRNO:
++		/*
++		 * To a call that it does not know, the filter of Docker says EPERM.
++		 * But libc and programs wait for ENOSYS to do the same in the old way.
++		 */
++		if (data == EPERM && this_syscall > __NR_removexattrat)
++			data = ENOSYS;
+ 		/* Set low-order bits as an errno, capped at MAX_ERRNO. */
+ 		if (data > MAX_ERRNO)
+ 			data = MAX_ERRNO;
+@@ -1374,6 +1387,23 @@
+ 	seccomp_log(this_syscall, 0, action, match ? match->log : false);
+ 	return false;
+ }
++
++/*
++ * geckon: nearly every call is allowed whatever its arguments are, and the cache
++ * knows which ones. Ask it before __seccomp_filter() copies the arguments.
++ */
++static __always_inline bool seccomp_always_allowed(int this_syscall)
++{
++	const struct seccomp_data sd = {
++		.nr = this_syscall,
++		.arch = syscall_get_arch(current),
++	};
++	const struct seccomp_filter *f;
++
++	smp_rmb(); /* the same as in __seccomp_filter() */
++	f = READ_ONCE(current->seccomp.filter);
++	return f && seccomp_cache_check_allow(f, &sd);
++}
+ #else
+ static bool __seccomp_filter(int this_syscall, const bool recheck_after_trace)
+ {
+@@ -1381,6 +1411,11 @@
+ 
+ 	return false;
+ }
++
++static bool seccomp_always_allowed(int this_syscall)
++{
++	return false;
++}
+ #endif
+ 
+ bool __seccomp_permit_syscall(void)
+@@ -1399,6 +1434,8 @@
+ 		__secure_computing_strict(this_syscall);  /* may call do_exit */
+ 		return true;
+ 	case SECCOMP_MODE_FILTER:
++		if (seccomp_always_allowed(this_syscall))
++			return true;
+ 		return __seccomp_filter(this_syscall, false);
+ 	/* Surviving SECCOMP_RET_KILL_* must be proactively impossible. */
+ 	case SECCOMP_MODE_DEAD:
+--- a/arch/arm64/lib/copy_from_user.S
++++ b/arch/arm64/lib/copy_from_user.S
+@@ -52,6 +52,14 @@
+ 	stp \reg1, \reg2, [\ptr], \val
+ 	.endm
+ 
++	.macro ldpw reg1, reg2, ptr, off, bad
++	USER(\bad, ldp \reg1, \reg2, [\ptr, \off])
++	.endm
++
++	.macro stpw reg1, reg2, ptr, off, bad
++	stp \reg1, \reg2, [\ptr, \off]
++	.endm
++
+ 	.macro cpy1 dst, src, count
+ 	.arch_extension mops
+ 	USER_CPY(9997f, 0, cpyfprt [\dst]!, [\src]!, \count!)
+@@ -61,7 +69,16 @@
+ 
+ end	.req	x5
+ srcin	.req	x15
++#define WIDE_FROM x16
++/* geckon: The same, but never in pairs.  For data that the Mac reads next, see sk_setup_caps() */
++SYM_FUNC_START(__arch_copy_from_user_narrow)
++	mov	WIDE_FROM, #-1
++	b	.Lcopy_from_user
++SYM_FUNC_END(__arch_copy_from_user_narrow)
++
+ SYM_FUNC_START(__arch_copy_from_user)
++	mov	WIDE_FROM, #1024
++.Lcopy_from_user:
+ 	add	end, x0, x2
+ 	mov	srcin, x1
+ #include "copy_template.S"
+@@ -69,6 +86,12 @@
+ 	ret
+ 
+ 	// Exception fixups
++9994:	add	src, src, #64
++	add	dst, dst, #64
++	sub	count, count, #64
++9995:	SET_PSTATE_PAN(1)
++	add	count, count, #128
++	b	.Lcpy_narrow
+ 9996:	b.cs	9997f
+ 	// Registers are in Option A format
+ 	add	dst, dst, count
+--- a/arch/arm64/lib/copy_template.S
++++ b/arch/arm64/lib/copy_template.S
+@@ -136,6 +136,9 @@
+ 	b	.Lexitfunc
+ 
+ .Lcpy_over64:
++	cmp	count, WIDE_FROM
++	b.hs	.Lcpy_wide
++.Lcpy_narrow:
+ 	subs	count, count, #128
+ 	b.ge	.Lcpy_body_large
+ 	/*
+@@ -156,6 +159,77 @@
+ 	b	.Lexitfunc
+ 
+ 	/*
++	* geckon: a long copy goes in pairs, twice as many bytes per cycle.  LDP and
++	* STP have no unprivileged form, so PAN is off for this loop and only for it:
++	* an interrupt or a fault turns PAN on for itself.  The address of the program
++	* has bit 55 clear (uaccess_mask_ptr), so it can't be one of the kernel's.
++	* A fault goes on in the old way from the 64 bytes it happened in, and that
++	* way knows how to stop at a page that isn't there.
++	*/
++	.p2align	L1_CACHE_SHIFT
++.Lcpy_wide:
++	/* Only the unprivileged instructions obey the keys and tags of memory. */
++alternative_if ARM64_HAS_S1POE
++	b	.Lcpy_narrow
++alternative_else_nop_endif
++alternative_if ARM64_HAS_GCS
++	b	.Lcpy_narrow
++alternative_else_nop_endif
++alternative_if ARM64_MTE
++	b	.Lcpy_narrow
++alternative_else_nop_endif
++	neg	tmp2, dst
++	ands	tmp2, tmp2, #15
++	b.ne	.Lcpy_align		// a store across 16 bytes costs two
++.Lcpy_aligned:
++	sub	count, count, #128
++	SET_PSTATE_PAN(0)
++1:
++	ldpw	A_l, A_h, src, #0, 9995f
++	ldpw	B_l, B_h, src, #16, 9995f
++	ldpw	C_l, C_h, src, #32, 9995f
++	ldpw	D_l, D_h, src, #48, 9995f
++	stpw	A_l, A_h, dst, #0, 9995f
++	stpw	B_l, B_h, dst, #16, 9995f
++	stpw	C_l, C_h, dst, #32, 9995f
++	stpw	D_l, D_h, dst, #48, 9995f
++	ldpw	A_l, A_h, src, #64, 9994f
++	ldpw	B_l, B_h, src, #80, 9994f
++	ldpw	C_l, C_h, src, #96, 9994f
++	ldpw	D_l, D_h, src, #112, 9994f
++	stpw	A_l, A_h, dst, #64, 9994f
++	stpw	B_l, B_h, dst, #80, 9994f
++	stpw	C_l, C_h, dst, #96, 9994f
++	stpw	D_l, D_h, dst, #112, 9994f
++	add	src, src, #128
++	add	dst, dst, #128
++	subs	count, count, #128
++	b.ge	1b
++	SET_PSTATE_PAN(1)
++	adds	count, count, #128
++	b.eq	.Lexitfunc
++	b	.LSrcAligned
++
++.Lcpy_align:
++	sub	count, count, tmp2
++	tbz	tmp2, #0, 1f
++	ldrb1	tmp1w, src, #1
++	strb1	tmp1w, dst, #1
++1:
++	tbz	tmp2, #1, 2f
++	ldrh1	tmp1w, src, #2
++	strh1	tmp1w, dst, #2
++2:
++	tbz	tmp2, #2, 3f
++	ldr1	tmp1w, src, #4
++	str1	tmp1w, dst, #4
++3:
++	tbz	tmp2, #3, .Lcpy_aligned
++	ldr1	tmp1, src, #8
++	str1	tmp1, dst, #8
++	b	.Lcpy_aligned
++
++	/*
+ 	* Critical loop.  Start at a new cache line boundary.  Assuming
+ 	* 64 bytes per line this ensures the entire loop is in one line.
+ 	*/
+--- a/arch/arm64/lib/copy_to_user.S
++++ b/arch/arm64/lib/copy_to_user.S
+@@ -51,6 +51,14 @@
+ 	user_stp 9997f, \reg1, \reg2, \ptr, \val
+ 	.endm
+ 
++	.macro ldpw reg1, reg2, ptr, off, bad
++	ldp \reg1, \reg2, [\ptr, \off]
++	.endm
++
++	.macro stpw reg1, reg2, ptr, off, bad
++	USER(\bad, stp \reg1, \reg2, [\ptr, \off])
++	.endm
++
+ 	.macro cpy1 dst, src, count
+ 	.arch_extension mops
+ 	USER_CPY(9997f, 1, cpyfpwt [\dst]!, [\src]!, \count!)
+@@ -63,11 +71,18 @@
+ SYM_FUNC_START(__arch_copy_to_user)
+ 	add	end, x0, x2
+ 	mov	srcin, x1
++#define WIDE_FROM #1024
+ #include "copy_template.S"
+ 	mov	x0, #0
+ 	ret
+ 
+ 	// Exception fixups
++9994:	add	src, src, #64
++	add	dst, dst, #64
++	sub	count, count, #64
++9995:	SET_PSTATE_PAN(1)
++	add	count, count, #128
++	b	.Lcpy_narrow
+ 9996:	b.cs	9997f
+ 	// Registers are in Option A format
+ 	add	dst, dst, count
+--- a/kernel/rcu/tree.c
++++ b/kernel/rcu/tree.c
+@@ -3968,8 +3968,14 @@
+ 	if (atomic_sub_and_test(2, &rcu_state.barrier_cpu_count))
+ 		complete(&rcu_state.barrier_completion);
+ 
+-	/* Wait for all rcu_barrier_callback() callbacks to be invoked. */
+-	wait_for_completion(&rcu_state.barrier_completion);
++	/*
++	 * Wait for all rcu_barrier_callback() callbacks to be invoked.  Somebody
++	 * stands here and waits, so the idle CPUs are asked now and at every tick,
++	 * not after jiffies_till_first_fqs.
++	 */
++	do
++		rcu_force_quiescent_state();
++	while (!wait_for_completion_timeout(&rcu_state.barrier_completion, 1));
+ 
+ 	/* Mark the end of the barrier operation. */
+ 	rcu_barrier_trace(TPS("Inc2"), -1, rcu_state.barrier_sequence);
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -2491,14 +2491,17 @@
+ 
+ static void migrate_disable_switch(struct rq *rq, struct task_struct *p)
+ {
+-	struct affinity_context ac = {
+-		.new_mask  = cpumask_of(rq->cpu),
+-		.flags     = SCA_MIGRATE_DISABLE,
+-	};
++	struct affinity_context ac;
+ 
++	/* First of all: this runs at every switch, and @ac is not free. */
+ 	if (likely(!p->migration_disabled))
+ 		return;
+ 
++	ac = (struct affinity_context) {
++		.new_mask  = cpumask_of(rq->cpu),
++		.flags     = SCA_MIGRATE_DISABLE,
++	};
++
+ 	if (p->cpus_ptr != &p->cpus_mask)
+ 		return;
+ 
+--- a/kernel/sched/deadline.c
++++ b/kernel/sched/deadline.c
+@@ -1585,8 +1585,22 @@
+ void dl_server_update(struct sched_dl_entity *dl_se, s64 delta_exec)
+ {
+ 	/* 0 runtime = fair server disabled */
+-	if (dl_se->dl_server_active && dl_se->dl_runtime)
+-		update_curr_dl_se(dl_se->rq, dl_se, delta_exec);
++	if (!dl_se->dl_server_active || !dl_se->dl_runtime)
++		return;
++
++	/*
++	 * Nearly always the server only waits in case fair tasks starve, and
++	 * its budget lasts: update_curr_dl_se() would do nothing else here.
++	 */
++	if (likely(dl_se->dl_defer && dl_se->dl_throttled && !dl_se->dl_defer_idle &&
++		   !dl_se->dl_yielded && !dl_entity_is_special(dl_se) &&
++		   !trace_sched_dl_update_tp_enabled() &&
++		   delta_exec > 0 && dl_se->runtime > delta_exec)) {
++		dl_se->runtime -= delta_exec;
++		return;
++	}
++
++	update_curr_dl_se(dl_se->rq, dl_se, delta_exec);
+ }
+ 
+ /*
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -2236,6 +2236,10 @@
+ 	bool resched;
+ 
+ 	if (unlikely(!curr))
++		return;
++
++	/* Nearly half of the calls within a switch come at the same moment. */
++	if (rq_clock_task(rq) == curr->exec_start)
+ 		return;
+ 
+ 	delta_exec = update_se(rq, curr);
+--- a/mm/memcontrol.c
++++ b/mm/memcontrol.c
+@@ -2081,7 +2081,7 @@
+  * (lock, accounting metadata, nr_bytes[] and cached[]) fits within a
+  * single 64-byte cache line on non-debug 64-bit builds. With 5 slots:
+  *   lock(1) + index(1) + node_id(2) + slab stats(4) + nr_bytes(10)
+- *   + pad(6) + cached(40) == 64 bytes.
++ *   + refs(5) + pad(1) + cached(40) == 64 bytes.
+  * A CPU can thus consume/refill/account against five different objcgs
+  * (typically per-node variants of the same memcg) while incurring at
+  * most one cache miss on the stock.
+@@ -2103,6 +2103,8 @@
+ #else
+ 	uint16_t nr_bytes[NR_OBJ_STOCK];
+ #endif
++	/* geckon: references to cached[] in reserve, see obj_stock_one() */
++	uint8_t refs[NR_OBJ_STOCK];
+ 	struct obj_cgroup *cached[NR_OBJ_STOCK];
+ 
+ 	struct work_struct work;
+@@ -3255,7 +3257,7 @@
+ 	obj_cgroup_put(objcg);
+ }
+ 
+-static struct obj_stock_pcp *trylock_stock(void)
++static __always_inline struct obj_stock_pcp *trylock_stock(void)
+ {
+ 	if (local_trylock(&obj_stock.lock))
+ 		return this_cpu_ptr(&obj_stock);
+@@ -3263,12 +3265,105 @@
+ 	return NULL;
+ }
+ 
+-static void unlock_stock(struct obj_stock_pcp *stock)
++static __always_inline void unlock_stock(struct obj_stock_pcp *stock)
+ {
+ 	if (stock)
+ 		local_unlock(&obj_stock.lock);
++}
++
++static inline size_t obj_full_size(struct kmem_cache *s)
++{
++	/*
++	 * For each accounted object there is an extra space which is used
++	 * to store obj_cgroup membership. Charge it too.
++	 */
++	return s->size + sizeof(struct obj_cgroup *);
++}
++
++/*
++ * geckon: Most objects come and go one by one, and most of the time the stock has
++ * everything for one: its cgroup and node are the ones of the statistics, there
++ * are enough bytes, and there is a reference in reserve.  Then it takes only this
++ * and no calls.  Changes nothing if it returns false, and then the usual way does
++ * it all.
++ */
++static __always_inline bool obj_stock_one(struct obj_stock_pcp *stock,
++					  struct obj_cgroup *objcg, struct slab *slab,
++					  struct kmem_cache *s, const bool alloc)
++{
++	const int limit = min_t(int, PAGE_SIZE, S16_MAX);
++	const int size = obj_full_size(s);
++	int bytes, stat, refs, i = stock->index;
++	int16_t *stats;
++
++	if (unlikely(i < 0 || READ_ONCE(stock->cached[i]) != objcg ||
++		     stock->node_id != slab_nid(slab)))
++		return false;
++
++	stats = (cache_vmstat_idx(s) == NR_SLAB_RECLAIMABLE_B) ?
++		&stock->nr_slab_reclaimable_b : &stock->nr_slab_unreclaimable_b;
++	bytes = stock->nr_bytes[i];
++	stat = *stats;
++	refs = stock->refs[i];
++	if (alloc) {
++		if (unlikely(bytes < size || stat + size > limit || !refs))
++			return false;
++		bytes -= size;
++		stat += size;
++		refs--;
++	} else {
++		if (unlikely(bytes + size > limit || stat - size < -limit ||
++			     refs == U8_MAX))
++			return false;
++		bytes += size;
++		stat -= size;
++		refs++;
++	}
++
++	stock->nr_bytes[i] = bytes;
++	stock->refs[i] = refs;
++	*stats = stat;
++	return true;
+ }
+ 
++#define OBJ_STOCK_REFS 128
++
++/* The slot of the statistics if it is the one of @objcg, otherwise -1 */
++static int obj_stock_refs_slot(struct obj_stock_pcp *stock, struct obj_cgroup *objcg)
++{
++	int i = stock ? stock->index : -1;
++
++	return i >= 0 && READ_ONCE(stock->cached[i]) == objcg ? i : -1;
++}
++
++/* The next objects will need references: takes many at once if there are none. */
++static void obj_stock_get_refs(struct obj_stock_pcp *stock, struct obj_cgroup *objcg)
++{
++	int i = obj_stock_refs_slot(stock, objcg);
++
++	if (i >= 0 && !stock->refs[i]) {
++		obj_cgroup_get_many(objcg, OBJ_STOCK_REFS);
++		stock->refs[i] = OBJ_STOCK_REFS;
++	}
++}
++
++/* Keeps a reference that isn't needed any more, or returns false. */
++static bool obj_stock_keep_ref(struct obj_stock_pcp *stock, struct obj_cgroup *objcg)
++{
++	int i = obj_stock_refs_slot(stock, objcg);
++
++	if (i < 0)
++		return false;
++	if (stock->refs[i] == U8_MAX) {
++		/* Never the last ones: the slot has one of its own. */
++		if (!obj_cgroup_is_root(objcg))
++			percpu_ref_put_many(&objcg->refcnt, OBJ_STOCK_REFS);
++		stock->refs[i] -= OBJ_STOCK_REFS;
++	}
++	stock->refs[i]++;
++	return true;
++}
++
+ /* Call after __refill_obj_stock() so a slot for objcg exists in the stock */
+ static void __account_obj_stock(struct obj_cgroup *objcg,
+ 				struct obj_stock_pcp *stock, int nr,
+@@ -3442,7 +3537,9 @@
+ 		drain_obj_stock_stats(stock);
+ 
+ 	WRITE_ONCE(stock->cached[i], NULL);
+-	obj_cgroup_put(old);
++	if (!obj_cgroup_is_root(old))
++		percpu_ref_put_many(&old->refcnt, 1 + stock->refs[i]);
++	stock->refs[i] = 0;
+ }
+ 
+ static void drain_obj_stock(struct obj_stock_pcp *stock)
+@@ -3611,20 +3708,11 @@
+ void obj_cgroup_uncharge(struct obj_cgroup *objcg, size_t size)
+ {
+ 	refill_obj_stock(objcg, size, true);
+-}
+-
+-static inline size_t obj_full_size(struct kmem_cache *s)
+-{
+-	/*
+-	 * For each accounted object there is an extra space which is used
+-	 * to store obj_cgroup membership. Charge it too.
+-	 */
+-	return s->size + sizeof(struct obj_cgroup *);
+ }
+ 
+-bool __memcg_slab_post_alloc_hook(struct kmem_cache *s, struct list_lru *lru,
+-				  gfp_t flags, unsigned int slab_alloc_flags,
+-				  size_t size, void **p)
++static noinline bool memcg_slab_post_alloc(struct kmem_cache *s, struct list_lru *lru,
++					   gfp_t flags, unsigned int slab_alloc_flags,
++					   size_t size, void **p)
+ {
+ 	size_t obj_size = obj_full_size(s);
+ 	struct obj_cgroup *objcg;
+@@ -3701,6 +3789,7 @@
+ 		}
+ 		__account_obj_stock(objcg, stock, obj_size,
+ 				    slab_pgdat(slab), cache_vmstat_idx(s));
++		obj_stock_get_refs(stock, objcg);
+ 		unlock_stock(stock);
+ 
+ 		obj_exts = slab_obj_exts(slab);
+@@ -3716,8 +3805,45 @@
+ 	return true;
+ }
+ 
+-void __memcg_slab_free_hook(struct kmem_cache *s, struct slab *slab,
+-			    void **p, int objects, unsigned long obj_exts)
++bool __memcg_slab_post_alloc_hook(struct kmem_cache *s, struct list_lru *lru,
++				  gfp_t flags, unsigned int slab_alloc_flags,
++				  size_t size, void **p)
++{
++	unsigned long obj_exts;
++	struct obj_cgroup *objcg;
++	struct obj_stock_pcp *stock;
++	struct slab *slab;
++
++	/* The same cgroup as in current_obj_cgroup(), if it's an easy one */
++	if (unlikely(size != 1 || lru || !*p || !in_task() || current->active_memcg))
++		goto slow;
++	objcg = READ_ONCE(current->objcg);
++	if (unlikely(!objcg || ((unsigned long)objcg & CURRENT_OBJCG_UPDATE_FLAG) ||
++		     obj_cgroup_is_root(objcg)))
++		goto slow;
++	slab = virt_to_slab(*p);
++	obj_exts = slab_obj_exts(slab);
++	if (unlikely(!obj_exts))
++		goto slow;
++
++	if (unlikely(!local_trylock(&obj_stock.lock)))
++		goto slow;
++	stock = this_cpu_ptr(&obj_stock);
++	if (unlikely(!obj_stock_one(stock, objcg, slab, s, true))) {
++		local_unlock(&obj_stock.lock);
++		goto slow;
++	}
++	get_slab_obj_exts(obj_exts);
++	slab_obj_ext_set_objcg(slab, slab_obj_ext(s, slab, obj_exts, *p), objcg);
++	put_slab_obj_exts(obj_exts);
++	local_unlock(&obj_stock.lock);
++	return true;
++slow:
++	return memcg_slab_post_alloc(s, lru, flags, slab_alloc_flags, size, p);
++}
++
++static noinline void memcg_slab_free(struct kmem_cache *s, struct slab *slab,
++				     void **p, int objects, unsigned long obj_exts)
+ {
+ 	size_t obj_size = obj_full_size(s);
+ 
+@@ -3725,6 +3851,7 @@
+ 		struct obj_cgroup *objcg;
+ 		struct slabobj_ext *obj_ext;
+ 		struct obj_stock_pcp *stock;
++		bool kept;
+ 
+ 		obj_ext = slab_obj_ext(s, slab, obj_exts, p[i]);
+ 		objcg = slab_obj_ext_objcg(slab, obj_ext);
+@@ -3737,10 +3864,40 @@
+ 		__refill_obj_stock(objcg, stock, obj_size, true);
+ 		__account_obj_stock(objcg, stock, -obj_size,
+ 				    slab_pgdat(slab), cache_vmstat_idx(s));
++		kept = obj_stock_keep_ref(stock, objcg);
+ 		unlock_stock(stock);
+ 
+-		obj_cgroup_put(objcg);
++		if (!kept)
++			obj_cgroup_put(objcg);
++	}
++}
++
++void __memcg_slab_free_hook(struct kmem_cache *s, struct slab *slab,
++			    void **p, int objects, unsigned long obj_exts)
++{
++	struct slabobj_ext *obj_ext;
++	struct obj_cgroup *objcg;
++	struct obj_stock_pcp *stock;
++
++	if (unlikely(objects != 1))
++		goto slow;
++	obj_ext = slab_obj_ext(s, slab, obj_exts, *p);
++	objcg = slab_obj_ext_objcg(slab, obj_ext);
++	if (!objcg)
++		return;
++
++	if (unlikely(!local_trylock(&obj_stock.lock)))
++		goto slow;
++	stock = this_cpu_ptr(&obj_stock);
++	if (unlikely(!obj_stock_one(stock, objcg, slab, s, false))) {
++		local_unlock(&obj_stock.lock);
++		goto slow;
+ 	}
++	slab_obj_ext_set_objcg(slab, obj_ext, NULL);
++	local_unlock(&obj_stock.lock);
++	return;
++slow:
++	memcg_slab_free(s, slab, p, objects, obj_exts);
+ }
+ 
+ /*
+--- a/mm/usercopy.c
++++ b/mm/usercopy.c
+@@ -11,6 +11,7 @@
+ #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
+ 
+ #include <linux/mm.h>
++#include <linux/memblock.h>
+ #include <linux/highmem.h>
+ #include <linux/kstrtox.h>
+ #include <linux/slab.h>
+@@ -159,7 +160,16 @@
+ 		usercopy_abort("null address", NULL, to_user, ptr, n);
+ }
+ 
+-static inline void check_heap_object(const void *ptr, unsigned long n,
++/*
++ * geckon: The largest piece of the memory that was there at boot, as the linear
++ * map shows it.  Nearly every object lies in it, and two numbers answer for
++ * is_vmalloc_addr() and for the search of virt_addr_valid().  Linux on arm64
++ * never gives such memory back, see prevent_memory_remove_notifier().
++ */
++static unsigned long main_start __ro_after_init, main_size __ro_after_init;
++
++/* Returns true if the page allocator gave the memory out, so it isn't the text. */
++static inline bool check_heap_object(const void *ptr, unsigned long n,
+ 				     bool to_user)
+ {
+ 	unsigned long addr = (unsigned long)ptr;
+@@ -167,11 +177,14 @@
+ 	struct page *page;
+ 	struct slab *slab;
+ 
++	if (likely(addr - main_start < main_size))
++		goto valid;
++
+ 	if (is_kmap_addr(ptr)) {
+ 		offset = offset_in_page(ptr);
+ 		if (n > PAGE_SIZE - offset)
+ 			usercopy_abort("kmap", NULL, to_user, offset, n);
+-		return;
++		return false;
+ 	}
+ 
+ 	if (is_vmalloc_addr(ptr) && !pagefault_disabled()) {
+@@ -184,22 +197,24 @@
+ 			offset = addr - area->va_start;
+ 			usercopy_abort("vmalloc", NULL, to_user, offset, n);
+ 		}
+-		return;
++		return false;
+ 	}
+ 
+ 	if (!virt_addr_valid(ptr))
+-		return;
+-
++		return false;
++valid:
+ 	page = virt_to_page(ptr);
+ 	slab = page_slab(page);
+ 	if (slab) {
+ 		/* Check slab allocator for flags and size. */
+ 		__check_heap_object(ptr, n, slab, to_user);
++		return true;
+ 	} else if (PageCompound(page)) {
+ 		page = compound_head(page);
+ 		offset = ptr - page_address(page);
+ 		if (n > page_size(page) - offset)
+ 			usercopy_abort("page alloc", NULL, to_user, offset, n);
++		return true;
+ 	}
+ 
+ 	/*
+@@ -207,6 +222,7 @@
+ 	 * a large allocation, in which case crossing a page boundary
+ 	 * is fine.
+ 	 */
++	return false;
+ }
+ 
+ DEFINE_STATIC_KEY_MAYBE_RO(CONFIG_HARDENED_USERCOPY_DEFAULT_ON,
+@@ -255,7 +271,8 @@
+ 	}
+ 
+ 	/* Check for bad heap object. */
+-	check_heap_object(ptr, n, to_user);
++	if (check_heap_object(ptr, n, to_user))
++		return;
+ 
+ 	/* Check for object in kernel to avoid text exposure. */
+ 	check_kernel_text_object((const unsigned long)ptr, n, to_user);
+@@ -277,6 +294,17 @@
+ 
+ static int __init set_hardened_usercopy(void)
+ {
++#if defined(CONFIG_ARM64) && defined(CONFIG_ARCH_KEEP_MEMBLOCK)
++	phys_addr_t start, end;
++	u64 i;
++
++	for_each_mem_range(i, &start, &end) {
++		if (end - start > main_size) {
++			main_start = (unsigned long)__va(start);
++			main_size = end - start;
++		}
++	}
++#endif
+ 	if (enable_checks)
+ 		static_branch_enable(&validate_usercopy_range);
+ 	else
+--- a/include/net/sock.h
++++ b/include/net/sock.h
+@@ -1646,6 +1646,15 @@
+ 	if (!sk_has_account(sk))
+ 		return;
+ 	sk_forward_alloc_add(sk, size);
++	/*
++	 * geckon: The next message takes a page again.  To give the last one back
++	 * and to ask for it anew is a tenth of the work of a small message, and
++	 * without it the receiver misses its fast path.  So let a connection keep
++	 * one while all of them together have less than some 4 MB.
++	 */
++	if (sk->sk_forward_alloc < 2 * (int)PAGE_SIZE &&
++	    atomic_long_read(sk->sk_prot->memory_allocated) < 1024)
++		return;
+ 	sk_mem_reclaim(sk);
+ }
+ 
+--- a/drivers/net/veth.c
++++ b/drivers/net/veth.c
+@@ -1792,6 +1792,8 @@
+ 	dev->hw_enc_features = VETH_FEATURES;
+ 	dev->mpls_features = NETIF_F_HW_CSUM | NETIF_F_GSO_SOFTWARE;
+ 	netif_set_tso_max_size(dev, GSO_MAX_SIZE);
++	/* Which sockets make use of it: sk_dst_gso_max_size() */
++	dev->gso_ipv4_max_size = GSO_MAX_SIZE;
+ }
+ 
+ /*
+--- a/net/bridge/br_device.c
++++ b/net/bridge/br_device.c
+@@ -527,6 +527,10 @@
+ 	br->bridge_forward_delay = br->forward_delay = 15 * HZ;
+ 	br->bridge_ageing_time = br->ageing_time = BR_DEFAULT_AGEING_TIME;
+ 	dev->max_mtu = ETH_MAX_MTU;
++	/* As in veth_setup(). A port with a lower limit lowers this one too. Without it every copy
++	 * that TEE sends into the bridge is cut into wire segments, and the stream runs 12 times slower.
++	 */
++	dev->gso_ipv4_max_size = GSO_MAX_SIZE;
+ 
+ 	br_netfilter_rtable_init(br);
+ 	br_stp_timer_init(br);
+--- a/net/core/sock.c
++++ b/net/core/sock.c
+@@ -123,6 +123,7 @@
+ 
+ #include <linux/netdevice.h>
+ #include <net/protocol.h>
++#include <net/route.h>
+ #include <linux/skbuff.h>
+ #include <linux/skbuff_ref.h>
+ #include <net/net_namespace.h>
+@@ -132,6 +133,7 @@
+ #include <linux/net_tstamp.h>
+ #include <net/xfrm.h>
+ #include <linux/ipsec.h>
++#include <linux/inetdevice.h>
+ #include <net/cls_cgroup.h>
+ #include <net/netprio_cgroup.h>
+ #include <linux/sock_diag.h>
+@@ -2628,8 +2630,30 @@
+ }
+ EXPORT_SYMBOL_GPL(sk_clone);
+ 
+-static u32 sk_dst_gso_max_size(struct sock *sk, const struct net_device *dev)
++/* Is the other end a neighbour: a container on the same bridge? Its packets pass nothing but veth
++ * and the bridge. No port of the bridge may have a lower limit, and the address must not be one
++ * of the machine that holds the bridge: NAT may send such packets on, to any device.
++ */
++static bool sk_dst_is_neighbour(const struct sock *sk, const struct dst_entry *dst,
++				struct net_device *dev)
+ {
++	const struct net_device_ops *ops = dev->netdev_ops;
++	struct net_device *bridge = dev;
++
++	if (dst_rtable(dst)->rt_uses_gateway)
++		return false;
++	if (ops->ndo_get_peer_dev) {
++		dev = ops->ndo_get_peer_dev(dev);
++		bridge = dev ? netdev_master_upper_dev_get_rcu(dev) : NULL;
++	}
++	return bridge && netif_is_bridge_master(bridge) &&
++	       READ_ONCE(bridge->tso_max_size) == GSO_MAX_SIZE &&
++	       !__ip_dev_find(dev_net_rcu(bridge), sk->sk_daddr, false);
++}
++
++static u32 sk_dst_gso_max_size(struct sock *sk, const struct dst_entry *dst,
++			       struct net_device *dev)
++{
+ 	bool is_ipv6 = false;
+ 	u32 max_size;
+ 
+@@ -2641,6 +2665,12 @@
+ 	max_size = is_ipv6 ? READ_ONCE(dev->gso_max_size) :
+ 			READ_ONCE(dev->gso_ipv4_max_size);
+ 	if (max_size > GSO_LEGACY_MAX_SIZE && !sk_is_tcp(sk))
++		max_size = GSO_LEGACY_MAX_SIZE;
++	/* veth and bridges take the largest packets by default. Any other device would cut them
++	 * into wire segments in software, so they are only for neighbours. A limit that somebody
++	 * has set by hand is used as is.
++	 */
++	if (max_size == GSO_MAX_SIZE && !is_ipv6 && !sk_dst_is_neighbour(sk, dst, dev))
+ 		max_size = GSO_LEGACY_MAX_SIZE;
+ 
+ 	return max_size - (MAX_TCP_HEADER + 1);
+@@ -2648,7 +2678,7 @@
+ 
+ void sk_setup_caps(struct sock *sk, struct dst_entry *dst)
+ {
+-	const struct net_device *dev;
++	struct net_device *dev;
+ 	u32 max_segs = 1;
+ 
+ 	rcu_read_lock();
+@@ -2664,12 +2694,17 @@
+ 		sk->sk_route_caps |= NETIF_F_GSO_SOFTWARE;
+ 	if (unlikely(sk->sk_gso_disabled))
+ 		sk->sk_route_caps &= ~NETIF_F_GSO_MASK;
++	/* What leaves this machine the Mac reads out of its memory, on another processor. After a copy in
++	 * pairs of registers that takes a tenth longer, so the data for such sockets is copied in the old way.
++	 */
++	if (dst->ops->family == AF_INET && !(dev->flags & IFF_LOOPBACK) && !sk_dst_is_neighbour(sk, dst, dev))
++		sk->sk_route_caps |= NETIF_F_NOCACHE_COPY;
+ 	if (sk_can_gso(sk)) {
+ 		if (dst->header_len && !xfrm_dst_offload_ok(dst)) {
+ 			sk->sk_route_caps &= ~NETIF_F_GSO_MASK;
+ 		} else {
+ 			sk->sk_route_caps |= NETIF_F_SG | NETIF_F_HW_CSUM;
+-			sk->sk_gso_max_size = sk_dst_gso_max_size(sk, dev);
++			sk->sk_gso_max_size = sk_dst_gso_max_size(sk, dst, dev);
+ 			/* pairs with the WRITE_ONCE() in netif_set_gso_max_segs() */
+ 			max_segs = max_t(u32, READ_ONCE(dev->gso_max_segs), 1);
+ 		}
+--- a/fs/pipe.c
++++ b/fs/pipe.c
+@@ -207,13 +207,96 @@
+ static void anon_pipe_put_page(struct pipe_inode_info *pipe,
+ 			       struct page *page)
+ {
+-	if (page_count(page) == 1 &&
+-	    anon_pipe_prealloc_push(&pipe->prealloc, page))
+-		return;
++	struct anon_pipe_emptied *emptied = &pipe->emptied;
++
++	if (page_count(page) == 1) {
++		/*
++		 * geckon: The next long write takes these, see anon_pipe_fill().
++		 * A pipe of the usual size keeps not more than it accounts for
++		 * from its birth.  They go first: the pool below is trimmed
++		 * after each read.
++		 */
++		if (emptied->fills && emptied->count < clamp(pipe->max_usage / 4,
++							     PIPE_DEF_BUFFERS, PIPE_EMPTIED)) {
++			/* Whoever fills only takes, and the mutex lets one add. */
++			spin_lock(&emptied->lock);
++			emptied->pages[emptied->count++] = page;
++			spin_unlock(&emptied->lock);
++			return;
++		}
++		if (anon_pipe_prealloc_push(&pipe->prealloc, page))
++			return;
++	}
+ 
+ 	put_page(page);
+ }
+ 
++/*
++ * geckon: A long write takes and fills its next pages before it takes
++ * pipe->mutex, whether there is room for them already or not.  The reader copies
++ * under the mutex, and the writer fills meanwhile instead of waiting for it.
++ * A blocked writer may hold PIPE_FILL pages more than the pipe does.
++ *
++ * Whole pages only: a remainder may have to join the last page in the pipe.  And
++ * whatever stops it here, a bad address or a lack of memory, the usual way under
++ * the mutex meets again and reports.
++ *
++ * Less than PIPE_FILL_LEAST pages are not worth it: the usual way takes some of
++ * them from those that the pipe has kept, without the page allocator.
++ */
++#define PIPE_FILL	16
++#define PIPE_FILL_LEAST	8
++
++static unsigned int anon_pipe_fill(struct pipe_inode_info *pipe,
++				   struct iov_iter *from, bool wait,
++				   struct page **pages)
++{
++	size_t want = iov_iter_count(from) >> PAGE_SHIFT;
++	struct anon_pipe_emptied *emptied = &pipe->emptied;
++	unsigned int n, have = 0;
++
++	if (want < PIPE_FILL_LEAST || !PAGE_ALIGNED(iov_iter_count(from)) ||
++	    !READ_ONCE(pipe->readers))
++		return 0;
++
++	want = min(want, PIPE_FILL);
++	if (!wait) {
++		union pipe_index idx = { .head_tail = READ_ONCE(pipe->head_tail) };
++		int room = READ_ONCE(pipe->max_usage) - pipe_occupancy(idx.head, idx.tail);
++
++		want = clamp(room, 0, (int)want);
++	}
++
++	/* The pages that the reader has just emptied, without the page allocator */
++	emptied->fills = true;
++	if (emptied->count) {
++		spin_lock(&emptied->lock);
++		have = min_t(unsigned int, want, emptied->count);
++		emptied->count -= have;
++		memcpy(pages, emptied->pages + emptied->count, have * sizeof(*pages));
++		spin_unlock(&emptied->lock);
++	}
++
++	for (n = 0; n < want; n++) {
++		struct page *page = n < have ? pages[n] : alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
++		size_t copied;
++
++		if (!page)
++			break;
++		copied = copy_page_from_iter(page, 0, PAGE_SIZE, from);
++		if (unlikely(copied < PAGE_SIZE)) {
++			iov_iter_revert(from, copied);
++			put_page(page);
++			break;
++		}
++		pages[n] = page;
++	}
++	/* Only after a bad address some are left, and the one it happened with is gone */
++	while (unlikely(n + 1 < have))
++		put_page(pages[--have]);
++	return n;
++}
++
+ static void anon_pipe_buf_release(struct pipe_inode_info *pipe,
+ 				  struct pipe_buffer *buf)
+ {
+@@ -514,6 +597,9 @@
+ 	ssize_t chars;
+ 	bool was_empty = false;
+ 	bool wake_next_writer = false;
++	bool wait = !(filp->f_flags & O_NONBLOCK) && !(iocb->ki_flags & IOCB_NOWAIT);
++	struct page *pages[PIPE_FILL];
++	unsigned int filled, next = 0;
+ 
+ 	/*
+ 	 * Reject writing to watch queue pipes before the point where we lock
+@@ -531,7 +617,11 @@
+ 	if (unlikely(total_len == 0))
+ 		return 0;
+ 
+-	anon_pipe_prefill_and_lock(pipe, total_len);
++	filled = anon_pipe_fill(pipe, from, wait, pages);
++	if (filled)
++		mutex_lock(&pipe->mutex);
++	else
++		anon_pipe_prefill_and_lock(pipe, total_len);
+ 
+ 	if (!pipe->readers) {
+ 		if ((iocb->ki_flags & IOCB_NOSIGNAL) == 0)
+@@ -588,6 +678,11 @@
+ 			struct page *page;
+ 			int copied;
+ 
++			if (next < filled) {
++				page = pages[next++];
++				copied = PAGE_SIZE;
++				goto insert;
++			}
+ 			page = anon_pipe_get_page(pipe);
+ 			if (unlikely(!page)) {
+ 				if (!ret)
+@@ -602,6 +697,7 @@
+ 					ret = -EFAULT;
+ 				break;
+ 			}
++insert:
+ 
+ 			pipe->head = head + 1;
+ 			/* Insert it into the buffer array */
+@@ -617,9 +713,24 @@
+ 			buf->len = copied;
+ 			ret += copied;
+ 
++			if (next < filled)
++				continue;
+ 			if (!iov_iter_count(from))
+ 				break;
++			/* geckon: The rest goes under one lock if it has room, in one piece */
++			if (!filled || (pipe->max_usage - pipe_occupancy(pipe->head, pipe->tail)) >=
++				       iov_iter_count(from) >> PAGE_SHIFT)
++				continue;
+ 
++			/* geckon: Fill the next pages, the reader may go on */
++			mutex_unlock(&pipe->mutex);
++			if (was_empty)
++				wake_up_interruptible_poll(&pipe->rd_wait, EPOLLIN | EPOLLRDNORM);
++			kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
++			filled = anon_pipe_fill(pipe, from, wait, pages);
++			next = 0;
++			mutex_lock(&pipe->mutex);
++			was_empty = pipe_is_empty(pipe);
+ 			continue;
+ 		}
+ 
+@@ -652,6 +763,12 @@
+ 		wake_next_writer = true;
+ 	}
+ out:
++	/* geckon: The filled pages that found no room are not written */
++	if (unlikely(next < filled)) {
++		iov_iter_revert(from, (size_t)(filled - next) << PAGE_SHIFT);
++		while (next < filled)
++			put_page(pages[next++]);
++	}
+ 	if (pipe_is_full(pipe))
+ 		wake_next_writer = false;
+ 	anon_pipe_trim_and_unlock(pipe);
+@@ -725,6 +842,12 @@
+ 			pipe, (struct watch_notification_filter __user *)arg);
+ #endif
+ 
++	case PIPE_IOC_ANONYMOUS:
++		mutex_lock(&pipe->mutex);
++		pipe->anonymous = true;
++		mutex_unlock(&pipe->mutex);
++		return 0;
++
+ 	default:
+ 		return -ENOIOCTLCMD;
+ 	}
+@@ -911,6 +1034,7 @@
+ 		pipe->nr_accounted = pipe_bufs;
+ 		pipe->user = user;
+ 		mutex_init(&pipe->mutex);
++		spin_lock_init(&pipe->emptied.lock);
+ 		lock_set_cmp_fn(&pipe->mutex, pipe_lock_cmp_fn, NULL);
+ 		return pipe;
+ 	}
+@@ -945,6 +1069,8 @@
+ #endif
+ 	for (i = 0; i < pipe->prealloc.count; i++)
+ 		__free_page(pipe->prealloc.pages[i]);
++	for (i = 0; i < pipe->emptied.count; i++)
++		__free_page(pipe->emptied.pages[i]);
+ 	kfree(pipe->bufs);
+ 	kfree(pipe);
+ }
+@@ -1239,6 +1365,9 @@
+ 	/* We can only do regular read/write on fifos */
+ 	stream_open(inode, filp);
+ 
++	/* Its first reader has asked for it: nobody waits here for a partner */
++	is_pipe |= pipe->anonymous;
++
+ 	switch (filp->f_mode & (FMODE_READ | FMODE_WRITE)) {
+ 	case FMODE_READ:
+ 	/*
+--- a/include/linux/pipe_fs_i.h
++++ b/include/linux/pipe_fs_i.h
+@@ -2,6 +2,8 @@
+ #ifndef _LINUX_PIPE_FS_I_H
+ #define _LINUX_PIPE_FS_I_H
+ 
++#include <linux/spinlock_types.h>
++
+ #define PIPE_DEF_BUFFERS	16
+ 
+ #define PIPE_BUF_FLAG_LRU	0x01	/* page is on the LRU */
+@@ -76,6 +78,25 @@
+ 	unsigned int __data_racy count;
+ };
+ 
++#define PIPE_EMPTIED	32	/* geckon: see anon_pipe_put_page() */
++
++/**
++ *	struct anon_pipe_emptied - geckon: pages that the reader is done with
++ *	@lock: they are taken without the pipe's mutex, see anon_pipe_fill()
++ *	@fills: somebody has written to the pipe in long pieces
++ *	@count: number of pages here
++ *	@pages: the pages, the last one is the warmest
++ */
++struct anon_pipe_emptied {
++	spinlock_t lock;
++	bool __data_racy fills;
++	unsigned int __data_racy count;
++	struct page *pages[PIPE_EMPTIED];
++};
++
++/* geckon: from now on this FIFO is opened at once, whether there is anybody at the other end or not */
++#define PIPE_IOC_ANONYMOUS _IO('W', 0x6d)
++
+ /**
+  *	struct pipe_inode_info - a linux kernel pipe
+  *	@mutex: mutex protecting the whole thing
+@@ -87,12 +108,14 @@
+  *	@ring_size: total number of buffers (should be a power of 2)
+  *	@nr_accounted: The amount this pipe accounts for in user->pipe_bufs
+  *	@prealloc: per-pipe page preallocation pool
++ *	@emptied: pages for the next long write
+  *	@readers: number of current readers of this pipe
+  *	@writers: number of current writers of this pipe
+  *	@files: number of struct file referring this pipe (protected by ->i_lock)
+  *	@r_counter: reader counter
+  *	@w_counter: writer counter
+  *	@pseudo_edgetrigger: has an EPOLLET consumer, enable per-write wakeups
++ *	@anonymous: a FIFO that is opened like a pipe without a name
+  *	@fasync_readers: reader side fasync
+  *	@fasync_writers: writer side fasync
+  *	@bufs: the circular array of pipe buffers
+@@ -114,10 +137,12 @@
+ 	unsigned int r_counter;
+ 	unsigned int w_counter;
+ 	bool pseudo_edgetrigger;
++	bool anonymous;
+ #ifdef CONFIG_WATCH_QUEUE
+ 	bool note_loss;
+ #endif
+ 	struct anon_pipe_prealloc prealloc;
++	struct anon_pipe_emptied emptied;
+ 	struct fasync_struct *fasync_readers;
+ 	struct fasync_struct *fasync_writers;
+ 	struct pipe_buffer *bufs;
+--- a/fs/splice.c
++++ b/fs/splice.c
+@@ -1012,7 +1012,36 @@
+ 	return do_splice_read(in, ppos, pipe, len, flags);
+ }
+ EXPORT_SYMBOL_GPL(vfs_splice_read);
++
++/*
++ * geckon: The pipe inside sendfile() and copy_file_range() holds 16 pages, so
++ * they write a file 64 KB at a time.  From file to file take up to 1 MB: the
++ * file system does its work per write, and a write to a folder of the Mac is a
++ * request to the host.  Only for the time of the call, so nothing of it stays
++ * with the task.  Nobody else sees this pipe, so the limits on the pipes of a
++ * user go on counting it as before.
++ */
++#define SPLICE_WIDE	256
+ 
++static void splice_resize(struct pipe_inode_info *pipe, unsigned int slots)
++{
++	unsigned int counted = pipe->nr_accounted;
++
++	if (!pipe_resize_ring(pipe, slots))
++		pipe->nr_accounted = counted;
++}
++
++static void splice_widen(struct pipe_inode_info *pipe, struct file *in,
++			 const struct splice_desc *sd)
++{
++	loff_t left = min_t(loff_t, sd->total_len,
++			    i_size_read(file_inode(in)) - sd->pos);
++
++	if (left > (loff_t)pipe->ring_size << PAGE_SHIFT)
++		splice_resize(pipe, min_t(loff_t, SPLICE_WIDE,
++				roundup_pow_of_two(DIV_ROUND_UP_ULL(left, PAGE_SIZE))));
++}
++
+ /**
+  * splice_direct_to_actor - splices data directly between two non-pipes
+  * @in:		file to splice from
+@@ -1033,6 +1062,7 @@
+ 	ssize_t ret, bytes;
+ 	size_t len;
+ 	int i, flags, more;
++	unsigned int slots;
+ 
+ 	/*
+ 	 * We require the input to be seekable, as we don't want to randomly
+@@ -1067,6 +1097,9 @@
+ 	 */
+ 	bytes = 0;
+ 	len = sd->total_len;
++	slots = pipe->ring_size;
++	if (sd->wide)
++		splice_widen(pipe, in, sd);
+ 
+ 	/* Don't block on output, we have to drain the direct pipe. */
+ 	flags = sd->flags;
+@@ -1122,6 +1155,8 @@
+ 
+ done:
+ 	pipe->tail = pipe->head = 0;
++	if (pipe->ring_size != slots)
++		splice_resize(pipe, slots);
+ 	file_accessed(in);
+ 	return bytes;
+ 
+@@ -1194,6 +1229,8 @@
+ 		.u.file		= out,
+ 		.splice_eof	= direct_file_splice_eof,
+ 		.opos		= opos,
++		.wide		= S_ISREG(file_inode(in)->i_mode) &&
++				  S_ISREG(file_inode(out)->i_mode),
+ 	};
+ 	ssize_t ret;
+ 
+--- a/include/linux/splice.h
++++ b/include/linux/splice.h
+@@ -43,6 +43,7 @@
+ 	loff_t *opos;			/* sendfile: output position */
+ 	size_t num_spliced;		/* number of bytes already spliced */
+ 	bool need_wakeup;		/* need to wake up writer */
++	bool wide;			/* geckon: from file to file */
+ };
+ 
+ struct partial_page {
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -1821,8 +1821,13 @@
+ 			break;
+ 		}
+ 
+-		/* Adjust stride depending on isolation */
+-		if (nr_isolated) {
++		/*
++		 * Adjust stride depending on isolation. Not when asked to
++		 * compact all memory: a stride only meets the aligned pages,
++		 * and these are the first ones to be allocated from a block.
++		 * The holes that are left would never be found.
++		 */
++		if (nr_isolated || is_via_compact_memory(cc->order)) {
+ 			stride = 1;
+ 			continue;
+ 		}
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -5099,6 +5099,11 @@
+ 
+ 	/* don't fail immediately if it's r/o, at least try to report other errors */
+ 	error = mnt_want_write(path->mnt);
++	/* geckon: a file system may leave -EEXIST to its mkdir method, but it will not be called */
++	if (error)
++		reval_flag = LOOKUP_REVAL;
++	else if (want_dir)
++		create_flags |= LOOKUP_DIRECTORY;
+ 	/*
+ 	 * Do the final lookup.  Suppress 'create' if there is a trailing
+ 	 * '/', and a directory wasn't requested.
+--- a/mm/huge_memory.c
++++ b/mm/huge_memory.c
+@@ -42,6 +42,7 @@
+ #include <linux/pgalloc_tag.h>
+ #include <linux/pagewalk.h>
+ #include <linux/cleanup.h>
++#include <linux/moduleparam.h>
+ 
+ #include <asm/tlb.h>
+ #include "internal.h"
+@@ -177,6 +178,27 @@
+ 		/* Only regular file is valid in collapse path. */
+ 		return file_thp_enabled(vma);
+ 	}
++}
++
++/*
++ * geckon: The first byte of a huge page takes all its 2 MB from the Mac, and a small
++ * program never fills them.  So a program has to grow first, or to ask for them.
++ * 0: huge pages for all, as without this.
++ */
++static unsigned int huge_after_mb __read_mostly = 8;
++module_param(huge_after_mb, uint, 0644);
++
++static bool mm_is_small(struct mm_struct *mm)
++{
++	/*
++	 * What has been swapped out while the project slept counts too.  Each number may
++	 * lack up to 124 KB for every processor that the program has run on, see
++	 * percpu_counter_batch, and that is close enough.
++	 */
++	unsigned long pages = get_mm_counter(mm, MM_ANONPAGES) +
++			      get_mm_counter(mm, MM_SWAPENTS);
++
++	return pages >> (20 - PAGE_SHIFT) < READ_ONCE(huge_after_mb);
+ }
+ 
+ unsigned long __thp_vma_allowable_orders(struct vm_area_struct *vma,
+@@ -257,6 +279,10 @@
+ 	if (vma_is_temporary_stack(vma))
+ 		return 0;
+ 
++	if ((in_pf || type == TVA_KHUGEPAGED) && !(vm_flags & VM_HUGEPAGE) &&
++	    mm_is_small(vma->vm_mm))
++		orders &= ~BIT(PMD_ORDER);
++
+ 	/*
+ 	 * THPeligible bit of smaps should show 1 for proper VMAs even
+ 	 * though anon_vma is not initialized yet.
+--- a/lib/iov_iter.c
++++ b/lib/iov_iter.c
+@@ -272,12 +272,22 @@
+ 	return __copy_from_iter(addr, bytes, i);
+ }
+ EXPORT_SYMBOL(_copy_from_iter);
++
++/* geckon: arm64 has no copy past the caches. This one suits data that the Mac reads next, see sk_setup_caps(). */
++unsigned long __arch_copy_from_user_narrow(void *to, const void __user *from, unsigned long n);
+ 
+ static __always_inline
+ size_t copy_from_user_iter_nocache(void __user *iter_from, size_t progress,
+ 				   size_t len, void *to, void *priv2)
+ {
+-	return copy_from_user_inatomic_nontemporal(to + progress, iter_from, len);
++	size_t res;
++
++	if (!access_ok(iter_from, len))
++		return len;
++	uaccess_ttbr0_enable();
++	res = __arch_copy_from_user_narrow(to + progress, __uaccess_mask_ptr(iter_from), len);
++	uaccess_ttbr0_disable();
++	return res;
+ }
+ 
+ size_t _copy_from_iter_nocache(void *addr, size_t bytes, struct iov_iter *i)
+--- a/mm/page_reporting.c
++++ b/mm/page_reporting.c
+@@ -7,6 +7,8 @@
+ #include <linux/module.h>
+ #include <linux/delay.h>
+ #include <linux/scatterlist.h>
++#include <linux/sizes.h>
++#include <linux/spinlock.h>
+ 
+ #include "page_alloc.h"
+ #include "page_reporting.h"
+@@ -48,11 +50,119 @@
+  */
+ EXPORT_SYMBOL_GPL(page_reporting_order);
+ 
+-static unsigned int page_reporting_delay_ms = 2 * MSEC_PER_SEC;
++static unsigned int page_reporting_delay_ms = 200;
+ module_param(page_reporting_delay_ms, uint, 0644);
+ MODULE_PARM_DESC(page_reporting_delay_ms,
+ 		 "Set page reporting delay in milliseconds");
+ 
++/*
++ * What a program has just freed, the next one mostly takes right away, and for every page of it the host would have to find
++ * memory again. So a whole block is only reported once it has stayed free for so long. When it was first seen free is
++ * written where a free page has nothing. Something else that looks like it only gets a block reported too early.
++ */
++static unsigned int page_reporting_rest_ms = 10 * MSEC_PER_SEC;
++module_param(page_reporting_rest_ms, uint, 0644);
++MODULE_PARM_DESC(page_reporting_rest_ms,
++		 "Report whole blocks only after they have been free for so many milliseconds");
++
++#define SEEN_FREE 0x6d79626fUL
++
++/*
++ * How many blocks rest is learned from mistakes, both ways.  When somebody takes a block that the host has, and another one
++ * was given to the host before its time not longer ago than a block may rest, that one should have been kept: one more is
++ * kept from now on.  A block that has rested all its time for nothing makes it one less.  So a large program that ends
++ * gives its memory back at once, and one that runs again and again pays for it twice and no more.
++ */
++#define KEEP_LEAST (SZ_64M >> (PAGE_SHIFT + pageblock_order))
++#define STRETCHES 8				/* that page_reporting_rest_ms is divided into */
++static DEFINE_SPINLOCK(learn_lock);		/* inside zone->lock, there may be more than one zone */
++static long keep;				/* above KEEP_LEAST */
++static struct {
++	unsigned long when;
++	long blocks;
++} given[STRETCHES];				/* before their time */
++static long kept;				/* in this pass, only the work itself looks at it */
++static bool more_to_give;			/* the budget of this pass is over, but the memory isn't */
++static long given_since_drain;			/* the same */
++
++/* A program takes a block that the host has.  Called with zone->lock held. */
++void __page_reporting_took(struct page *page, unsigned int order)
++{
++	unsigned long rest = msecs_to_jiffies(READ_ONCE(page_reporting_rest_ms));
++	unsigned long now;
++	long blocks, n;
++	int i;
++
++	if (!rest || order < pageblock_order)
++		return;
++
++	blocks = 1L << (order - pageblock_order);
++	now = jiffies / DIV_ROUND_UP(rest, STRETCHES);
++	spin_lock(&learn_lock);
++	for (i = 0; i < STRETCHES && blocks; i++) {
++		if (now - given[i].when >= STRETCHES)
++			continue;
++		n = min(blocks, given[i].blocks);
++		given[i].blocks -= n;
++		blocks -= n;
++		keep += n;
++	}
++	spin_unlock(&learn_lock);
++}
++
++/* May be asked more than once about a block, so all it changes is the count of what stays */
++static bool page_has_rested(struct page *page, unsigned int order)
++{
++	unsigned long rest = msecs_to_jiffies(READ_ONCE(page_reporting_rest_ms));
++	u32 now = jiffies;
++	long blocks;
++
++	if (!rest || order < pageblock_order)
++		return true;
++
++	if (page->__folio_index >> 32 != SEEN_FREE)
++		page->__folio_index = SEEN_FREE << 32 | now;
++	else if (now - (u32)page->__folio_index >= rest)
++		return true;
++
++	blocks = 1L << (order - pageblock_order);
++	if (kept + blocks > KEEP_LEAST + READ_ONCE(keep))
++		return true;
++	kept += blocks;
++	return false;
++}
++
++/* The host gets the block.  Called with zone->lock held. */
++static void page_is_given(struct page *page, unsigned int order)
++{
++	unsigned long rest = msecs_to_jiffies(READ_ONCE(page_reporting_rest_ms));
++	unsigned long now;
++	long blocks;
++	bool rested;
++	int i;
++
++	if (!rest || order < pageblock_order)
++		return;
++
++	blocks = 1L << (order - pageblock_order);
++	given_since_drain += blocks;
++	rested = (u32)jiffies - (u32)page->__folio_index >= rest;
++	page->__folio_index = 0;
++	now = jiffies / DIV_ROUND_UP(rest, STRETCHES);
++	i = now % STRETCHES;
++	spin_lock(&learn_lock);
++	if (rested) {
++		keep -= min(blocks, keep);
++	} else {
++		if (given[i].when != now) {
++			given[i].when = now;
++			given[i].blocks = 0;
++		}
++		given[i].blocks += blocks;
++	}
++	spin_unlock(&learn_lock);
++}
++
+ static struct page_reporting_dev_info __rcu *pr_dev_info __read_mostly;
+ 
+ enum {
+@@ -64,8 +174,13 @@
+ /* schedule work for page reporting */
+ static void page_reporting_schedule_work(struct page_reporting_dev_info *prdev)
+ {
++	unsigned int delay = page_reporting_delay_ms;
++
++	/* What there is to give goes in one go, a sixteenth of the list at a time */
++	if (READ_ONCE(more_to_give))
++		delay = min(delay, 20U);
+ 	queue_delayed_work(system_freezable_wq, &prdev->work,
+-			   msecs_to_jiffies(page_reporting_delay_ms));
++			   msecs_to_jiffies(delay));
+ }
+ 
+ /* request page reporting */
+@@ -162,6 +277,8 @@
+ 	struct list_head *list = &area->free_list[mt];
+ 	unsigned int page_len = PAGE_SIZE << order;
+ 	struct page *page, *next;
++	bool resting = false;
++	long kept_before = kept;
+ 	long budget;
+ 	int err = 0;
+ 
+@@ -185,7 +302,11 @@
+ 	 * list processed. This should result in us reporting all pages on
+ 	 * an idle system in about 30 seconds.
+ 	 */
+-	budget = DIV_ROUND_UP(area->nr_free, prdev->capacity * 16);
++	budget = area->nr_free;
++	/* Lazy memory makes the list shorter, but the system no less idle. */
++	if (order == MAX_PAGE_ORDER)
++		budget += zone_lazy_pages(zone) >> order;
++	budget = DIV_ROUND_UP(budget, prdev->capacity * 16);
+ 
+ 	/* loop through free list adding unreported pages to sg list */
+ 	list_for_each_entry_safe(page, next, list, lru) {
+@@ -193,12 +314,19 @@
+ 		if (PageReported(page))
+ 			continue;
+ 
++		/* These stay at the head of the list, for whoever needs memory next. */
++		if (!page_has_rested(page, order)) {
++			resting = true;
++			continue;
++		}
++
+ 		/*
+ 		 * If we fully consumed our budget then update our
+ 		 * state to indicate that we are requesting additional
+ 		 * processing and exit this list.
+ 		 */
+ 		if (budget < 0) {
++			WRITE_ONCE(more_to_give, true);
+ 			atomic_set(&prdev->state, PAGE_REPORTING_REQUESTED);
+ 			next = page;
+ 			break;
+@@ -211,6 +339,8 @@
+ 				break;
+ 			}
+ 
++			page_is_given(page, order);
++
+ 			/* Add page to scatter list */
+ 			--(*offset);
+ 			sg_set_page(&sgl[*offset], page, page_len, 0);
+@@ -223,7 +353,7 @@
+ 		 * the new head of the free list before we release the
+ 		 * zone lock.
+ 		 */
+-		if (!list_is_first(&page->lru, list))
++		if (!resting && !list_is_first(&page->lru, list))
+ 			list_rotate_to_front(&page->lru, list);
+ 
+ 		/* release lock before waiting on report processing */
+@@ -249,6 +379,7 @@
+ 		 * since we dropped the lock to report the pages
+ 		 */
+ 		next = list_first_entry(list, struct page, lru);
++		kept = kept_before;
+ 
+ 		/* exit on error */
+ 		if (err)
+@@ -256,9 +387,13 @@
+ 	}
+ 
+ 	/* Rotate any leftover pages to the head of the freelist */
+-	if (!list_entry_is_head(next, list, lru) && !list_is_first(&next->lru, list))
++	if (!resting && !list_entry_is_head(next, list, lru) && !list_is_first(&next->lru, list))
+ 		list_rotate_to_front(&next->lru, list);
+ 
++	/* Look at them again in the next cycle */
++	if (resting)
++		atomic_set(&prdev->state, PAGE_REPORTING_REQUESTED);
++
+ 	spin_unlock_irq(&zone->lock);
+ 
+ 	return err;
+@@ -335,6 +470,8 @@
+ 		goto err_out;
+ 
+ 	sg_init_table(sgl, prdev->capacity);
++	kept = 0;
++	WRITE_ONCE(more_to_give, false);
+ 
+ 	for_each_zone(zone) {
+ 		err = page_reporting_process_zone(prdev, sgl, zone);
+@@ -342,6 +479,15 @@
+ 			break;
+ 	}
+ 
++	/*
++	 * CPUs keep a part of what a large program has freed in their own reserves, up to a hundred megabytes in all, and when
++	 * they have no work, nobody takes it back.  It goes to the free lists now and to the host in the next pass.
++	 */
++	if (given_since_drain >= SZ_128M >> (PAGE_SHIFT + pageblock_order) && !READ_ONCE(more_to_give)) {
++		given_since_drain = 0;
++		drain_all_pages(NULL);
++	}
++
+ 	kfree(sgl);
+ err_out:
+ 	/*
+--- a/arch/arm64/mm/mmu.c
++++ b/arch/arm64/mm/mmu.c
+@@ -26,6 +26,7 @@
+ #include <linux/set_memory.h>
+ #include <linux/suspend.h>
+ #include <linux/kfence.h>
++#include <linux/lazy_memmap.h>
+ #include <linux/pkeys.h>
+ #include <linux/mm_inline.h>
+ #include <linux/pagewalk.h>
+@@ -49,6 +50,7 @@
+ #define NO_BLOCK_MAPPINGS	BIT(0)
+ #define NO_CONT_MAPPINGS	BIT(1)
+ #define NO_EXEC_MAPPINGS	BIT(2)	/* assumes FEAT_HPDS is not used */
++#define NO_LEAF_MAPPINGS	BIT(3)	/* only the tables above the last level */
+ 
+ u64 kimage_voffset __ro_after_init;
+ EXPORT_SYMBOL(kimage_voffset);
+@@ -335,6 +337,11 @@
+ 		pmdp = pmd_set_fixmap_offset(pudp, addr);
+ 	}
+ 
++	if (flags & NO_LEAF_MAPPINGS) {
++		ret = 0;
++		goto out;
++	}
++
+ 	do {
+ 		pgprot_t __prot = prot;
+ 
+@@ -1176,6 +1183,62 @@
+ static inline void arm64_kfence_map_pool(void) { }
+ 
+ #endif /* CONFIG_KFENCE */
++
++#ifdef CONFIG_LAZY_STRUCT_PAGE_INIT
++/* Tables of the last level for all lazy memory, one after another */
++static phys_addr_t lazy_tables __ro_after_init;
++
++static void __init map_lazy_memory(int flags)
++{
++	phys_addr_t size = lazy_memmap_end - lazy_memmap_start;
++
++	/* Block mappings take next to nothing, so they are created at once */
++	if (flags & NO_BLOCK_MAPPINGS)
++		lazy_tables = memblock_phys_alloc_range(size / PTRS_PER_PTE,
++							PAGE_SIZE, 0,
++							MEMBLOCK_ALLOC_NOLEAKTRACE);
++	if (lazy_tables)
++		flags |= NO_LEAF_MAPPINGS;
++
++	__map_memblock(lazy_memmap_start, lazy_memmap_end,
++		       pgprot_tagged(PAGE_KERNEL), flags);
++}
++
++void arch_map_lazy_block(unsigned long pfn)
++{
++	unsigned long addr = (unsigned long)__va(PFN_PHYS(pfn));
++	unsigned long end = addr + (PAGE_SIZE << MAX_PAGE_ORDER);
++	pgprot_t prot = pgprot_tagged(PAGE_KERNEL);
++	phys_addr_t table;
++	pte_t *ptep;
++	int i;
++
++	BUILD_BUG_ON(!IS_ALIGNED(PAGE_SIZE << MAX_PAGE_ORDER, PMD_SIZE));
++
++	if (!lazy_tables)
++		return;
++
++	table = lazy_tables + (PFN_PHYS(pfn) - lazy_memmap_start) / PTRS_PER_PTE;
++	for (; addr < end; addr += PMD_SIZE, table += PAGE_SIZE) {
++		ptep = __va(table);
++		for (i = 0; i < PTRS_PER_PTE; i++)
++			__set_pte_nosync(ptep + i, pfn_pte(pfn++, prot));
++
++		/* A walk that finds the table has to find its entries, too */
++		dsb(ishst);
++		__pmd_populate(pmd_off_k(addr), table,
++			       PMD_TYPE_TABLE | PMD_TABLE_UXN | PMD_TABLE_AF |
++			       PMD_TABLE_PXN);
++	}
++
++	/*
++	 * There is nothing to invalidate: a TLB does not remember that there
++	 * was no table. set_pmd() may have put these off in lazy MMU mode.
++	 */
++	dsb(ishst);
++	isb();
++}
++#endif /* CONFIG_LAZY_STRUCT_PAGE_INIT */
+ 
+ static void __init map_mem(void)
+ {
+@@ -1201,6 +1264,9 @@
+ 	BUILD_BUG_ON(pgd_index(direct_map_end - 1) == pgd_index(direct_map_end) &&
+ 		     pgd_index(_PAGE_OFFSET(VA_BITS_MIN)) != PTRS_PER_PGD - 1);
+ 
++#ifdef CONFIG_LAZY_STRUCT_PAGE_INIT
++	lazy_memmap_reserve();
++#endif
+ 	arm64_kfence_map_pool();
+ 
+ 	linear_map_requires_bbml3 = !force_pte_mapping() && can_set_direct_map();
+@@ -1239,6 +1305,18 @@
+ 		 */
+ 		start = PAGE_ALIGN(start);
+ 		end = end & PAGE_MASK;
++#ifdef CONFIG_LAZY_STRUCT_PAGE_INIT
++		/* Lazy memory is a part of one bank */
++		if (lazy_memmap_start < lazy_memmap_end &&
++		    start <= lazy_memmap_start && lazy_memmap_end <= end) {
++			if (start < lazy_memmap_start)
++				__map_memblock(start, lazy_memmap_start,
++					       pgprot_tagged(PAGE_KERNEL),
++					       flags);
++			map_lazy_memory(flags);
++			start = lazy_memmap_end;
++		}
++#endif
+ 		if (start >= end)
+ 			continue;
+ 		/*
+--- /dev/null
++++ b/include/linux/lazy_memmap.h
+@@ -0,0 +1,36 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_LAZY_MEMMAP_H
++#define _LINUX_LAZY_MEMMAP_H
++
++#include <linux/init.h>
++#include <linux/types.h>
++
++/*
++ * Lazy memory is free memory that nobody has needed since boot. It counts as
++ * free everywhere, but its struct pages have never been written, and the
++ * architecture may have left it out of the linear map. The page allocator
++ * opens it, one block of MAX_PAGE_ORDER at a time, when the free lists of a
++ * zone have nothing for a request. Until then it costs the host of a virtual
++ * machine nothing, neither the memory itself nor the 72 bytes that describe
++ * each page of it.
++ *
++ * pfn_valid() is true for lazy memory, pfn_to_online_page() returns NULL.
++ */
++#ifdef CONFIG_LAZY_STRUCT_PAGE_INIT
++/* The part of memory that was lazy at boot */
++extern phys_addr_t lazy_memmap_start, lazy_memmap_end;
++
++void lazy_memmap_reserve(void);
++
++/* Adds a block to the linear map, once for each, but several may be on the way */
++void arch_map_lazy_block(unsigned long pfn);
++
++/* For those who look for memory by its address and not in the free lists */
++void open_all_lazy_memory(void);
++#else
++static inline void open_all_lazy_memory(void)
++{
++}
++#endif
++
++#endif /* _LINUX_LAZY_MEMMAP_H */
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -1171,6 +1171,29 @@
+ 	  lifetime of the system until these kthreads finish the
+ 	  initialisation.
+ 
++config LAZY_STRUCT_PAGE_INIT
++	bool "Initialise struct pages when their memory is needed"
++	depends on ARM64_4K_PAGES && SPARSEMEM_VMEMMAP && MEMORY_HOTPLUG
++	depends on !DEFERRED_STRUCT_PAGE_INIT && !KEXEC_CORE && !HIBERNATION
++	depends on !PAGE_EXTENSION && !PAGE_POISONING && !DEBUG_PAGEALLOC
++	depends on !KASAN && !KMSAN && !PREEMPT_RT
++	help
++	  Struct pages take 1/64 of the memory they describe, and page-level
++	  tables of the linear map another 1/512. As long as all of them are
++	  written at boot, a virtual machine costs its host that much, however
++	  little of its memory it uses. This option leaves the struct pages of
++	  most of the memory and its part of the linear map untouched at boot.
++	  The page allocator writes them for 4 MB at a time when its free lists
++	  run out. The memory counts as free all along.
++
++	  Everything is initialised at boot as usual until lazy_memmap=on is
++	  added to the kernel command line. It does not go together with
++	  hugepages= of 1 GB, which take a large part of memory at boot, nor
++	  with kexec and hibernation: they write to memory without asking the
++	  page allocator for it.
++
++	  If unsure, say N.
++
+ config PAGE_IDLE_FLAG
+ 	bool
+ 	select PAGE_EXTENSION if !64BIT
+--- a/mm/memblock.c
++++ b/mm/memblock.c
+@@ -2500,6 +2500,7 @@
+ 
+ 	memblock_clear_kho_scratch_only();
+ 	pages = free_low_memory_core_early();
++	pages += lazy_memmap_free();
+ 	totalram_pages_add(pages);
+ }
+ 
+--- a/mm/memory_hotplug.c
++++ b/mm/memory_hotplug.c
+@@ -33,6 +33,7 @@
+ #include <linux/hugetlb.h>
+ #include <linux/memblock.h>
+ #include <linux/compaction.h>
++#include <linux/lazy_memmap.h>
+ #include <linux/rmap.h>
+ #include <linux/module.h>
+ #include <linux/node.h>
+@@ -361,6 +362,11 @@
+ 	if (!pfn_section_valid(ms, pfn))
+ 		return NULL;
+ 
++	if (IS_ENABLED(CONFIG_LAZY_STRUCT_PAGE_INIT)) {
++		/* Pairs with the one in init_lazy_block() */
++		smp_rmb();
++	}
++
+ 	if (!online_device_section(ms))
+ 		return pfn_to_page(pfn);
+ 
+@@ -2005,6 +2011,9 @@
+ 	if (WARN_ON_ONCE(!nr_pages || !pageblock_aligned(start_pfn) ||
+ 			 !IS_ALIGNED(start_pfn + nr_pages, PAGES_PER_SECTION)))
+ 		return -EINVAL;
++
++	/* Everything below looks at struct pages */
++	open_all_lazy_memory();
+ 
+ 	/*
+ 	 * Don't allow to offline memory blocks that contain holes.
+--- a/mm/mm_init.c
++++ b/mm/mm_init.c
+@@ -31,6 +31,7 @@
+ #include <linux/execmem.h>
+ #include <linux/vmstat.h>
+ #include <linux/kexec_handover.h>
++#include <linux/lazy_memmap.h>
+ #include <linux/hugetlb.h>
+ #include "internal.h"
+ #include "mm_init.h"
+@@ -920,6 +921,7 @@
+ 	unsigned long zone_start_pfn = zone->zone_start_pfn;
+ 	unsigned long zone_end_pfn = zone_start_pfn + zone->spanned_pages;
+ 	int nid = zone_to_nid(zone), zone_id = zone_idx(zone);
++	unsigned long init_pfn;
+ 
+ 	start_pfn = clamp(start_pfn, zone_start_pfn, zone_end_pfn);
+ 	end_pfn = clamp(end_pfn, zone_start_pfn, zone_end_pfn);
+@@ -927,7 +929,19 @@
+ 	if (start_pfn >= end_pfn)
+ 		return;
+ 
+-	memmap_init_range(end_pfn - start_pfn, nid, zone_id, start_pfn,
++	init_pfn = start_pfn;
++#ifdef CONFIG_LAZY_STRUCT_PAGE_INIT
++	/* The struct pages of lazy memory stay untouched */
++	if (PHYS_PFN(lazy_memmap_start) < end_pfn &&
++	    PHYS_PFN(lazy_memmap_end) > start_pfn) {
++		init_pfn = max(start_pfn, PHYS_PFN(lazy_memmap_start));
++		memmap_init_range(init_pfn - start_pfn, nid, zone_id, start_pfn,
++				  zone_end_pfn, MEMINIT_EARLY, NULL,
++				  MIGRATE_MOVABLE, false);
++		init_pfn = min(end_pfn, PHYS_PFN(lazy_memmap_end));
++	}
++#endif
++	memmap_init_range(end_pfn - init_pfn, nid, zone_id, init_pfn,
+ 			  zone_end_pfn, MEMINIT_EARLY, NULL, MIGRATE_MOVABLE,
+ 			  false);
+ 
+@@ -1272,6 +1286,12 @@
+ 			nr_kernel_pages += end_pfn - start_pfn;
+ 		}
+ 	}
++
++#ifdef CONFIG_LAZY_STRUCT_PAGE_INIT
++	/* Lazy memory is free, it is only reserved for the time being */
++	nr_all_pages += PHYS_PFN(lazy_memmap_end - lazy_memmap_start);
++	nr_kernel_pages += PHYS_PFN(lazy_memmap_end - lazy_memmap_start);
++#endif
+ }
+ 
+ static void __init calculate_node_totalpages(struct pglist_data *pgdat,
+@@ -2619,9 +2639,152 @@
+ }
+ 
+ void __init __weak mem_init(void)
++{
++}
++
++#ifdef CONFIG_LAZY_STRUCT_PAGE_INIT
++phys_addr_t lazy_memmap_start __ro_after_init;
++phys_addr_t lazy_memmap_end __ro_after_init;
++
++static bool lazy_memmap_wanted __initdata;
++
++static int __init early_lazy_memmap(char *buf)
++{
++	return kstrtobool(buf, &lazy_memmap_wanted);
++}
++early_param("lazy_memmap", early_lazy_memmap);
++
++/**
++ * lazy_memmap_reserve - choose the memory that stays lazy
++ *
++ * Takes whole sections of the largest free range, but not the end of it. That
++ * is where memblock allocates from, and most of what it allocates are struct
++ * pages, page tables and hash tables, 1/50 of all memory. Nobody else gets
++ * into the range while it is reserved, that is until lazy_memmap_free().
++ *
++ * To be called when the kernel image, the initrd and the like are already
++ * reserved, but before the linear map is created.
++ */
++void __init lazy_memmap_reserve(void)
++{
++	phys_addr_t room = memblock_phys_mem_size() / 32 + SZ_64M;
++	phys_addr_t section = PFN_PHYS(PAGES_PER_SECTION);
++	phys_addr_t start, end;
++	u64 i;
++
++	/* Nobody would zero what was in lazy memory before boot */
++	if (!lazy_memmap_wanted || _init_on_free_enabled_early)
++		return;
++
++	for_each_free_mem_range(i, NUMA_NO_NODE, MEMBLOCK_NONE, &start, &end, NULL) {
++		if (end - start <= room)
++			continue;
++		start = ALIGN(start, section);
++		end = ALIGN_DOWN(end - room, section);
++		if (start < end && end - start > lazy_memmap_end - lazy_memmap_start) {
++			lazy_memmap_start = start;
++			lazy_memmap_end = end;
++		}
++	}
++
++	if (lazy_memmap_start == lazy_memmap_end)
++		return;
++	if (memblock_reserve(lazy_memmap_start, lazy_memmap_end - lazy_memmap_start))
++		lazy_memmap_end = lazy_memmap_start;
++	else
++		memblock_reserved_mark_noinit(lazy_memmap_start,
++					      lazy_memmap_end - lazy_memmap_start);
++}
++
++/* Hide lazy memory from those who look for pages by their number */
++static void __init lazy_memmap_hide(void)
++{
++	/* The zones of several nodes may take turns. One range is not enough then */
++	bool lazy = num_node_state(N_MEMORY) == 1;
++	unsigned long pfn;
++
++	for (pfn = PHYS_PFN(lazy_memmap_start); pfn < PHYS_PFN(lazy_memmap_end);
++	     pfn += MAX_ORDER_NR_PAGES) {
++		if (lazy)
++			bitmap_clear(__pfn_to_section(pfn)->usage->subsection_map,
++				     subsection_map_index(pfn),
++				     MAX_ORDER_NR_PAGES / PAGES_PER_SUBSECTION);
++		else
++			arch_map_lazy_block(pfn);
++	}
++
++	if (!lazy && lazy_memmap_start < lazy_memmap_end) {
++		memblock_phys_free(lazy_memmap_start,
++				   lazy_memmap_end - lazy_memmap_start);
++		lazy_memmap_end = lazy_memmap_start;
++	}
++}
++
++/**
++ * lazy_memmap_free - hand lazy memory over to the page allocator
++ *
++ * Return: the number of pages.
++ */
++unsigned long __init lazy_memmap_free(void)
+ {
++	unsigned long start_pfn, end_pfn, pages = 0;
++	struct zone *zone;
++
++	if (lazy_memmap_start == lazy_memmap_end)
++		return 0;
++
++	memblock_phys_free(lazy_memmap_start, lazy_memmap_end - lazy_memmap_start);
++
++	for_each_populated_zone(zone) {
++		start_pfn = max(zone->zone_start_pfn, PHYS_PFN(lazy_memmap_start));
++		end_pfn = min(zone_end_pfn(zone), PHYS_PFN(lazy_memmap_end));
++		if (start_pfn >= end_pfn)
++			continue;
++
++		/* A free block belongs to one zone */
++		if (WARN_ON_ONCE(!IS_ALIGNED(start_pfn | end_pfn, MAX_ORDER_NR_PAGES))) {
++			start_pfn = ALIGN(start_pfn, MAX_ORDER_NR_PAGES);
++			end_pfn = max(start_pfn, ALIGN_DOWN(end_pfn, MAX_ORDER_NR_PAGES));
++		}
++
++		add_lazy_memory(zone, start_pfn, end_pfn - start_pfn);
++		pages += end_pfn - start_pfn;
++	}
++
++	pr_info("Lazy memory: %luK\n", K(pages));
++	return pages;
+ }
+ 
++/*
++ * Make a block of lazy memory ordinary: its pages are what they would be after
++ * boot, free, but not in the free lists yet. Several CPUs may be doing this at
++ * once, each with a block of its own.
++ */
++void init_lazy_block(struct zone *zone, unsigned long pfn)
++{
++	struct page *page = pfn_to_page(pfn);
++	int nid = zone_to_nid(zone), zid = zone_idx(zone);
++	unsigned long i;
++
++	arch_map_lazy_block(pfn);
++
++	for (i = 0; i < MAX_ORDER_NR_PAGES; i++) {
++		__init_single_page(page + i, pfn + i, zid, nid);
++		set_page_count(page + i, 0);
++	}
++	for (i = 0; i < MAX_ORDER_NR_PAGES; i += pageblock_nr_pages)
++		init_pageblock_migratetype(page + i, MIGRATE_MOVABLE, false);
++
++	/* Pairs with the one in pfn_to_online_page() */
++	smp_wmb();
++	for (i = 0; i < MAX_ORDER_NR_PAGES; i += PAGES_PER_SUBSECTION)
++		set_bit(subsection_map_index(pfn + i),
++			__pfn_to_section(pfn)->usage->subsection_map);
++}
++#else
++static inline void lazy_memmap_hide(void) {}
++#endif /* CONFIG_LAZY_STRUCT_PAGE_INIT */
++
+ void __init mm_core_init_early(void)
+ {
+ 	kho_memory_init_early();
+@@ -2632,6 +2795,7 @@
+ 	hugetlb_bootmem_alloc();
+ 
+ 	sparse_init();
++	lazy_memmap_hide();
+ 	memmap_init();
+ }
+ 
+--- a/mm/mm_init.h
++++ b/mm/mm_init.h
+@@ -72,6 +72,16 @@
+ 
+ void init_deferred_page(unsigned long pfn, int nid);
+ 
++#ifdef CONFIG_LAZY_STRUCT_PAGE_INIT
++unsigned long lazy_memmap_free(void);
++void init_lazy_block(struct zone *zone, unsigned long pfn);
++#else
++static inline unsigned long lazy_memmap_free(void)
++{
++	return 0;
++}
++#endif /* CONFIG_LAZY_STRUCT_PAGE_INIT */
++
+ enum mminit_level {
+ 	MMINIT_WARNING,
+ 	MMINIT_VERIFY,
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -49,6 +49,7 @@
+ #include <linux/page_table_check.h>
+ #include <linux/memcontrol.h>
+ #include <linux/ftrace.h>
++#include <linux/lazy_memmap.h>
+ #include <linux/lockdep.h>
+ #include <linux/psi.h>
+ #include <linux/khugepaged.h>
+@@ -825,6 +826,173 @@
+ 		__mod_zone_page_state(zone, NR_FREE_PAGES_BLOCKS, nr_pages);
+ }
+ 
++#ifdef CONFIG_LAZY_STRUCT_PAGE_INIT
++/* Lazy memory of each zone, see <linux/lazy_memmap.h>. Protected by zone->lock */
++static struct lazy_zone {
++	unsigned long start_pfn;
++	unsigned long nr_pages;		/* that nobody has taken yet */
++	unsigned long nr_opening;	/* taken, but not in the free lists yet */
++} lazy_zones[MAX_NUMNODES][MAX_NR_ZONES];
++
++static struct lazy_zone *lazy_of(struct zone *zone)
++{
++	return &lazy_zones[zone_to_nid(zone)][zone_idx(zone)];
++}
++
++/* The pages are free from now on, but will have to be opened */
++void __init add_lazy_memory(struct zone *zone, unsigned long start_pfn,
++			    unsigned long nr_pages)
++{
++	struct lazy_zone *lazy = lazy_of(zone);
++	unsigned long flags;
++
++	spin_lock_irqsave(&zone->lock, flags);
++	lazy->start_pfn = start_pfn;
++	lazy->nr_pages = nr_pages;
++	__mod_zone_page_state(zone, NR_FREE_PAGES, nr_pages);
++	__mod_zone_page_state(zone, NR_FREE_PAGES_BLOCKS, nr_pages);
++	spin_unlock_irqrestore(&zone->lock, flags);
++
++	atomic_long_add(nr_pages, &zone->managed_pages);
++}
++
++/* How many of the zone's NR_FREE_PAGES are not in the free lists yet */
++unsigned long zone_lazy_pages(struct zone *zone)
++{
++	struct lazy_zone *lazy = lazy_of(zone);
++	/* Pairs with open_lazy_block(): no block is missed on its way */
++	unsigned long nr_pages = smp_load_acquire(&lazy->nr_pages);
++
++	return nr_pages + READ_ONCE(lazy->nr_opening);
++}
++
++/*
++ * Take the next block of lazy memory and put it into the free lists. This
++ * neither sleeps nor needs memory. The caller holds zone->lock.
++ *
++ * The lock is dropped while the block is being written: the first write to a
++ * page is slow in a virtual machine, and the slower the more CPUs do the same.
++ * Nobody has to wait for that, the next one who needs a block takes the next
++ * one. The interrupts stay off, see wait_lazy_block().
++ */
++static bool open_lazy_block(struct zone *zone, unsigned int alloc_flags)
++{
++	/* Those who could only try to get the lock would not get it again */
++	bool unlock = !(alloc_flags & ALLOC_NOLOCK);
++	struct lazy_zone *lazy = lazy_of(zone);
++	struct page *page;
++	unsigned long pfn;
++
++	if (!lazy->nr_pages)
++		return false;
++
++	WRITE_ONCE(lazy->nr_opening, lazy->nr_opening + MAX_ORDER_NR_PAGES);
++	/* Pairs with zone_lazy_pages(), some call it without the lock */
++	smp_store_release(&lazy->nr_pages, lazy->nr_pages - MAX_ORDER_NR_PAGES);
++	pfn = lazy->start_pfn + lazy->nr_pages;
++
++	if (unlock)
++		spin_unlock(&zone->lock);
++	init_lazy_block(zone, pfn);
++	if (unlock)
++		spin_lock(&zone->lock);
++
++	/* The pages have been counted as free since boot */
++	__mod_zone_page_state(zone, NR_FREE_PAGES_BLOCKS, -MAX_ORDER_NR_PAGES);
++	page = pfn_to_page(pfn);
++	set_buddy_order(page, MAX_PAGE_ORDER);
++	__add_to_free_list(page, zone, MAX_PAGE_ORDER,
++			   get_pageblock_migratetype(page), true);
++	WRITE_ONCE(lazy->nr_opening, lazy->nr_opening - MAX_ORDER_NR_PAGES);
++	return true;
++}
++
++/*
++ * There is no lazy memory left, but others may be opening the last of it. It
++ * counts as free, so that a request must not fail, let alone start the OOM
++ * killer, before it is there. The caller holds zone->lock. It cannot have
++ * interrupted the one it waits for, because that one keeps interrupts off.
++ */
++static bool wait_lazy_block(struct zone *zone, unsigned int alloc_flags)
++{
++	struct lazy_zone *lazy = lazy_of(zone);
++	unsigned long opening = lazy->nr_opening;
++
++	if (!opening || (alloc_flags & ALLOC_NOLOCK))
++		return false;
++
++	spin_unlock(&zone->lock);
++	smp_cond_load_relaxed(&lazy->nr_opening, VAL != opening);
++	spin_lock(&zone->lock);
++	return true;
++}
++
++/*
++ * The free lists have nothing for the caller, who holds zone->lock. Returns
++ * true if it is worth looking there again.
++ */
++static bool more_lazy_memory(struct zone *zone, unsigned int alloc_flags)
++{
++	return zone_lazy_pages(zone) &&
++	       (open_lazy_block(zone, alloc_flags) ||
++		wait_lazy_block(zone, alloc_flags));
++}
++
++/*
++ * Tasks open memory before the free lists run out. Interrupts, which cannot
++ * take their time, find what they need there.
++ */
++static void keep_lazy_reserve(struct zone *zone, unsigned int alloc_flags)
++{
++	unsigned long lazy = zone_lazy_pages(zone);
++
++	if (lazy && in_task() && !(alloc_flags & ALLOC_NOLOCK) &&
++	    zone_page_state(zone, NR_FREE_PAGES) < lazy + SZ_64M / PAGE_SIZE)
++		open_lazy_block(zone, alloc_flags);
++}
++
++/* For those who look for free memory by its address and not in the free lists */
++void open_all_lazy_memory(void)
++{
++	struct zone *zone;
++	bool more;
++
++	for_each_populated_zone(zone) {
++		do {
++			spin_lock_irq(&zone->lock);
++			more = more_lazy_memory(zone, 0);
++			spin_unlock_irq(&zone->lock);
++			cond_resched();
++		} while (more);
++	}
++}
++
++static int lazy_kb_set(const char *val, const struct kernel_param *kp)
++{
++	return -EPERM;
++}
++
++static int lazy_kb_get(char *buffer, const struct kernel_param *kp)
++{
++	unsigned long pages = 0;
++	struct zone *zone;
++
++	for_each_populated_zone(zone)
++		pages += zone_lazy_pages(zone);
++	return sysfs_emit(buffer, "%lu\n", K(pages));
++}
++module_param_call(lazy_kb, lazy_kb_set, lazy_kb_get, NULL, 0444);
++#else
++static inline bool more_lazy_memory(struct zone *zone, unsigned int alloc_flags)
++{
++	return false;
++}
++
++static inline void keep_lazy_reserve(struct zone *zone, unsigned int alloc_flags)
++{
++}
++#endif /* CONFIG_LAZY_STRUCT_PAGE_INIT */
++
+ /*
+  * Used for pages which are on another list. Move the pages to the tail
+  * of the list - so the moved pages won't immediately be considered for
+@@ -1765,6 +1933,7 @@
+ {
+ 	int nr_pages = 1 << high;
+ 
++	page_reporting_took(page, high);
+ 	__del_page_from_free_list(page, zone, high, migratetype);
+ 	nr_pages -= expand(zone, page, low, high, migratetype);
+ 	account_freepages(zone, -nr_pages, migratetype);
+@@ -2333,6 +2502,7 @@
+ 	if (current_order >= pageblock_order) {
+ 		unsigned int nr_added;
+ 
++		page_reporting_took(page, current_order);
+ 		del_page_from_free_list(page, zone, current_order, block_type);
+ 		change_pageblock_range(page, current_order, start_type);
+ 		nr_added = expand(zone, page, order, current_order, start_type);
+@@ -2535,6 +2705,9 @@
+ 		}
+ 		fallthrough;
+ 	case RMQUEUE_CLAIM:
++		/* Lazy memory is better than a part of somebody else's block */
++		if (zone_lazy_pages(zone))
++			alloc_flags |= ALLOC_NOFRAGMENT;
+ 		page = __rmqueue_claim(zone, order, migratetype, alloc_flags);
+ 		if (page) {
+ 			/* Replenished preferred freelist, back to normal mode. */
+@@ -2573,9 +2746,15 @@
+ 	} else {
+ 		spin_lock_irqsave(&zone->lock, flags);
+ 	}
++	keep_lazy_reserve(zone, alloc_flags);
+ 	for (i = 0; i < count; ++i) {
+-		struct page *page = __rmqueue(zone, order, migratetype,
+-					      alloc_flags, &rmqm);
++		struct page *page;
++
++		/* Lazy memory is opened for those who would get nothing */
++		do {
++			page = __rmqueue(zone, order, migratetype,
++					 alloc_flags, &rmqm);
++		} while (!page && !i && more_lazy_memory(zone, alloc_flags));
+ 		if (unlikely(page == NULL))
+ 			break;
+ 
+@@ -3260,12 +3439,16 @@
+ 		} else {
+ 			spin_lock_irqsave(&zone->lock, flags);
+ 		}
++		keep_lazy_reserve(zone, alloc_flags);
+ 		if (alloc_flags & ALLOC_HIGHATOMIC)
+ 			page = __rmqueue_smallest(zone, order, MIGRATE_HIGHATOMIC);
+ 		if (!page) {
+ 			enum rmqueue_mode rmqm = RMQUEUE_NORMAL;
+ 
+-			page = __rmqueue(zone, order, migratetype, alloc_flags, &rmqm);
++			do {
++				page = __rmqueue(zone, order, migratetype,
++						 alloc_flags, &rmqm);
++			} while (!page && more_lazy_memory(zone, alloc_flags));
+ 
+ 			/*
+ 			 * If the allocation fails, allow OOM handling and
+@@ -3699,7 +3882,9 @@
+ 			return true;
+ 		}
+ 	}
+-	return false;
++
++	/* A block of lazy memory has room for any order */
++	return zone_lazy_pages(z);
+ }
+ 
+ bool zone_watermark_ok(struct zone *z, unsigned int order, unsigned long mark,
+@@ -7649,6 +7834,7 @@
+ 	bool skip_hugetlb = true;
+ 	bool skipped_hugetlb = false;
+ 
++	open_all_lazy_memory();
+ retry:
+ 	zonelist = node_zonelist(nid, gfp_mask);
+ 	zonelist_cookie = zonelist_iter_begin();
+--- a/mm/page_alloc.h
++++ b/mm/page_alloc.h
+@@ -100,6 +100,17 @@
+ 	unsigned int reclaim_compact_order;
+ };
+ 
++#ifdef CONFIG_LAZY_STRUCT_PAGE_INIT
++void add_lazy_memory(struct zone *zone, unsigned long start_pfn,
++		     unsigned long nr_pages);
++unsigned long zone_lazy_pages(struct zone *zone);
++#else
++static inline unsigned long zone_lazy_pages(struct zone *zone)
++{
++	return 0;
++}
++#endif /* CONFIG_LAZY_STRUCT_PAGE_INIT */
++
+ /*
+  * This function returns the order of a free page in the buddy system. In
+  * general, page_zone(page)->lock must be held by the caller to prevent the
+--- a/mm/show_mem.c
++++ b/mm/show_mem.c
+@@ -376,6 +376,8 @@
+ 			int type;
+ 
+ 			nr[order] = area->nr_free;
++			if (order == MAX_PAGE_ORDER)
++				nr[order] += zone_lazy_pages(zone) >> order;
+ 			total += nr[order] << order;
+ 
+ 			types[order] = 0;
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -1092,6 +1092,8 @@
+ 		 * diagnostic purposes. Use data_race to avoid KCSAN warning.
+ 		 */
+ 		blocks = data_race(zone->free_area[order].nr_free);
++		if (order == MAX_PAGE_ORDER)
++			blocks += zone_lazy_pages(zone) >> order;
+ 		info->free_blocks_total += blocks;
+ 
+ 		/* Count free base pages */
+@@ -1576,7 +1578,9 @@
+ 		 * Access to nr_free is lockless as nr_free is used only for
+ 		 * printing purposes. Use data_race to avoid KCSAN warning.
+ 		 */
+-		seq_printf(m, "%6lu ", data_race(zone->free_area[order].nr_free));
++		seq_printf(m, "%6lu ", data_race(zone->free_area[order].nr_free) +
++			   (order == MAX_PAGE_ORDER ?
++			    zone_lazy_pages(zone) >> order : 0));
+ 	seq_putc(m, '\n');
+ }
+ 
+--- a/fs/ext4/move_extent.c
++++ b/fs/ext4/move_extent.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <linux/fs.h>
++#include <linux/iversion.h>
+ #include <linux/quotaops.h>
+ #include <linux/slab.h>
+ #include <linux/sched/mm.h>
+@@ -653,6 +654,18 @@
+ 		ext4_discard_preallocations(donor_inode);
+ 	}
+ 
++	/*
++	 * geckon: What has been moved out of the donor reads as zeros there, even
++	 * if the move has failed half way.  Its pages in memory still show the old
++	 * data, and neither its counter of changes nor its dates tell that this is
++	 * not the same file.
++	 */
++	if (*moved_len || ret) {
++		invalidate_inode_pages2(donor_inode->i_mapping);
++		inode_inc_iversion(donor_inode);
++		mark_inode_dirty(donor_inode);
++	}
++
+ 	unlock_two_nondirectories(orig_inode, donor_inode);
+ 	return ret;
+ }
+--- a/mm/page_reporting.h
++++ b/mm/page_reporting.h
+@@ -14,6 +14,7 @@
+ DECLARE_STATIC_KEY_FALSE(page_reporting_enabled);
+ extern unsigned int page_reporting_order;
+ void __page_reporting_notify(void);
++void __page_reporting_took(struct page *page, unsigned int order);
+ 
+ static inline bool page_reported(struct page *page)
+ {
+@@ -21,6 +22,13 @@
+ 	       PageReported(page);
+ }
+ 
++/* Memory goes from the free list to somebody who asked for it, not to a larger block or to another list */
++static inline void page_reporting_took(struct page *page, unsigned int order)
++{
++	if (page_reported(page))
++		__page_reporting_took(page, order);
++}
++
+ /**
+  * page_reporting_notify_free - Free page notification to start page processing
+  *
+@@ -46,6 +54,10 @@
+ #else /* CONFIG_PAGE_REPORTING */
+ #define page_reported(_page)	false
+ 
++static inline void page_reporting_took(struct page *page, unsigned int order)
++{
++}
++
+ static inline void page_reporting_notify_free(unsigned int order)
+ {
+ }
+--- a/arch/arm64/include/asm/pgtable.h
++++ b/arch/arm64/include/asm/pgtable.h
+@@ -84,6 +84,20 @@
+ 	arch_flush_lazy_mmu_mode();
+ }
+ 
++#ifdef CONFIG_ARM64_4K_PAGES
++/*
++ * geckon: A way of the L1 data cache of Apple's cores is 16 KB, so one zero page
++ * that is seen at four different places of 16 KB makes the core move each line
++ * between them again and again.  Four zero pages in a row have no such trouble.
++ */
++#define __HAVE_COLOR_ZERO_PAGE
++#define zero_page_mask		((unsigned long)(SZ_16K - PAGE_SIZE))
++extern const u8 empty_zero_page[SZ_16K];
++extern struct page *__zero_page;
++#define ZERO_PAGE(vaddr)	\
++	(__zero_page + (((unsigned long)(vaddr) & zero_page_mask) >> PAGE_SHIFT))
++#endif
++
+ #ifdef CONFIG_TRANSPARENT_HUGEPAGE
+ #define __HAVE_ARCH_FLUSH_PMD_TLB_RANGE
+ 
+--- a/arch/arm64/mm/init.c
++++ b/arch/arm64/mm/init.c
+@@ -331,6 +331,13 @@
+ 	memblock_dump_all();
+ }
+ 
++#ifdef __HAVE_COLOR_ZERO_PAGE
++const u8 empty_zero_page[SZ_16K] __aligned(SZ_16K);
++EXPORT_SYMBOL(empty_zero_page);
++struct page *__zero_page __ro_after_init;
++EXPORT_SYMBOL(__zero_page);
++#endif
++
+ void __init arch_setup_zero_pages(void)
+ {
+ 	__zero_page = phys_to_page(__pa_symbol(empty_zero_page));
+--- a/fs/ext4/namei.c
++++ b/fs/ext4/namei.c
+@@ -1402,7 +1402,7 @@
+  *
+  * Return: %true if the directory entry matches, otherwise %false.
+  */
+-static bool ext4_match(struct inode *parent,
++static noinline bool ext4_match_special(struct inode *parent,
+ 			      const struct ext4_filename *fname,
+ 			      struct ext4_dir_entry_2 *de)
+ {
+@@ -1450,6 +1450,21 @@
+ 	return fscrypt_match_name(&f, de->name, de->name_len);
+ }
+ 
++/*
++ * geckon: In a plain directory the length settles nearly every name.  This runs for each name of a block, and with
++ * CONFIG_INIT_STACK_ALL_ZERO the struct fscrypt_name of the other way was cleared each time.
++ */
++static bool ext4_match(struct inode *parent,
++			      const struct ext4_filename *fname,
++			      struct ext4_dir_entry_2 *de)
++{
++	if (IS_CASEFOLDED(parent) || IS_ENCRYPTED(parent))
++		return ext4_match_special(parent, fname, de);
++
++	return de->inode && de->name_len == fname->disk_name.len &&
++	       !memcmp(de->name, fname->disk_name.name, de->name_len);
++}
++
+ /*
+  * Returns 0 if not found, -EFSCORRUPTED on failure, and 1 on success
+  */
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -41,6 +41,8 @@
+ 
+ #include <linux/kernel_stat.h>
+ #include <linux/mm.h>
++#include <linux/moduleparam.h>
++#include <linux/sizes.h>
+ #include <linux/mm_inline.h>
+ #include <linux/sched/mm.h>
+ #include <linux/sched/numa_balancing.h>
+@@ -5353,6 +5355,31 @@
+ 	return true;
+ }
+ 
++#ifdef CONFIG_TRANSPARENT_HUGEPAGE
++/*
++ * geckon: Larger folios for a program that fills its memory in a row, and for no other.  More than 16 KB at once is given
++ * only where four times as much right before it is already there.  So a buffer of 2 MB takes 24 faults instead of 128, a
++ * disk or a socket gets it in few pieces, and a program that touches a byte here and there takes no more than before.
++ */
++static unsigned int anon_run_before __read_mostly = 4;	/* 0: as large as sysfs allows, as without this */
++module_param(anon_run_before, uint, 0644);
++
++static bool anon_run_is_filled(pte_t *pte, unsigned long addr, int order)
++{
++	unsigned int times = READ_ONCE(anon_run_before);
++	unsigned int at = pte_index(addr), run = times << order;
++
++	if (!times || order <= get_order(SZ_16K))
++		return true;
++	if (at < run)
++		return false;
++	for (; run; run -= SZ_16K / PAGE_SIZE)
++		if (pte_none(ptep_get_lockless(pte + at - run)))
++			return false;
++	return true;
++}
++#endif
++
+ static struct folio *alloc_anon_folio(struct vm_fault *vmf)
+ {
+ 	struct vm_area_struct *vma = vmf->vma;
+@@ -5395,7 +5422,8 @@
+ 	order = highest_order(orders);
+ 	while (orders) {
+ 		addr = ALIGN_DOWN(vmf->address, PAGE_SIZE << order);
+-		if (pte_range_none(pte + pte_index(addr), 1 << order))
++		if (pte_range_none(pte + pte_index(addr), 1 << order) &&
++		    anon_run_is_filled(pte, addr, order))
+ 			break;
+ 		order = next_order(&orders, order);
+ 	}
+--- a/include/linux/tcp.h
++++ b/include/linux/tcp.h
+@@ -518,6 +518,10 @@
+ /* TCP AF-Specific parts; only used by TCP-AO/MD5 Signature support so far */
+ 	const struct tcp_sock_af_ops	*af_specific;
+ 
++	/* geckon: the socket of the other end, when it is a neighbour, see tcp_door() */
++	struct sock	__rcu *door;
++	struct hlist_node	door_node;
++
+ #ifdef CONFIG_TCP_MD5SIG
+ /* TCP MD5 Signature Option information */
+ 	struct tcp_md5sig_info	__rcu *md5sig_info;
+--- a/include/net/tcp.h
++++ b/include/net/tcp.h
+@@ -1717,6 +1717,11 @@
+ 
+ enum skb_drop_reason tcp_add_backlog(struct sock *sk, struct sk_buff *skb);
+ 
++/* geckon: see tcp_ipv4.c */
++void tcp_door_meet(struct sock *sk);
++void tcp_door_shut(struct sock *sk);
++bool tcp_door(struct sock *sk, struct sk_buff *skb);
++
+ static inline enum skb_drop_reason
+ tcp_filter(struct sock *sk, struct sk_buff *skb)
+ {
+--- a/net/ipv4/tcp.c
++++ b/net/ipv4/tcp.c
+@@ -3020,6 +3020,10 @@
+ 	if (BPF_SOCK_OPS_TEST_FLAG(tcp_sk(sk), BPF_SOCK_OPS_STATE_CB_FLAG))
+ 		tcp_call_bpf_2arg(sk, BPF_SOCK_OPS_STATE_CB, oldstate, state);
+ 
++	/* geckon: the end of a connection takes the usual road */
++	if (state != TCP_ESTABLISHED)
++		tcp_door_shut(sk);
++
+ 	switch (state) {
+ 	case TCP_ESTABLISHED:
+ 		if (oldstate != TCP_ESTABLISHED)
+--- a/net/ipv4/tcp_input.c
++++ b/net/ipv4/tcp_input.c
+@@ -607,6 +607,7 @@
+ {
+ 	const struct tcp_sock *tp = tcp_sk(sk);
+ 	const struct tcp_congestion_ops *ca_ops = inet_csk(sk)->icsk_ca_ops;
++	int most = READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_wmem[2]);
+ 	int sndmem, per_mss;
+ 	u32 nr_segs;
+ 
+@@ -630,9 +631,14 @@
+ 	sndmem = ca_ops->sndbuf_expand ? ca_ops->sndbuf_expand(sk) : 2;
+ 	sndmem *= nr_segs * per_mss;
+ 
++	/* geckon: A neighbour is near. What waits on the way to it only falls out of the cache, and
++	 * with the usual 4 MB for each eight streams together run a fifth slower. Nobody else gets
++	 * packets that large, see sk_dst_gso_max_size().
++	 */
++	if (sk->sk_gso_max_size > GSO_LEGACY_MAX_SIZE)
++		most = min(most, 1 << 20);
+ 	if (sk->sk_sndbuf < sndmem)
+-		WRITE_ONCE(sk->sk_sndbuf,
+-			   min(sndmem, READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_wmem[2])));
++		WRITE_ONCE(sk->sk_sndbuf, min(sndmem, most));
+ }
+ 
+ /* 2. Tuning advertised window (window_clamp, rcv_ssthresh)
+@@ -6790,6 +6796,7 @@
+ 	if (!icsk->icsk_ca_initialized)
+ 		tcp_init_congestion_control(sk);
+ 	tcp_init_buffer_space(sk);
++	tcp_door_meet(sk);
+ }
+ 
+ void tcp_finish_connect(struct sock *sk, struct sk_buff *skb)
+--- a/net/ipv4/tcp_output.c
++++ b/net/ipv4/tcp_output.c
+@@ -1713,9 +1713,12 @@
+ 
+ 	tcp_add_tx_delay(skb, tp);
+ 
+-	err = INDIRECT_CALL_INET(icsk->icsk_af_ops->queue_xmit,
+-				 inet6_csk_xmit, ip_queue_xmit,
+-				 sk, skb, &inet->cork.fl);
++	if (rcu_access_pointer(tp->door) && tcp_door(sk, skb))
++		err = 0;
++	else
++		err = INDIRECT_CALL_INET(icsk->icsk_af_ops->queue_xmit,
++					 inet6_csk_xmit, ip_queue_xmit,
++					 sk, skb, &inet->cork.fl);
+ 
+ 	if (unlikely(err > 0)) {
+ 		tcp_enter_cwr(sk);
+--- a/net/ipv4/tcp_ipv4.c
++++ b/net/ipv4/tcp_ipv4.c
+@@ -86,6 +86,8 @@
+ #include <linux/inetdevice.h>
+ #include <linux/btf_ids.h>
+ #include <linux/skbuff_ref.h>
++#include <linux/netfilter.h>
++#include <linux/netfilter_ipv4.h>
+ 
+ #include <crypto/md5.h>
+ #include <crypto/utils.h>
+@@ -2395,6 +2397,298 @@
+ 	goto discard_it;
+ }
+ 
++/*
++ * geckon: the door between neighbours.
++ *
++ * Containers on one bridge talk through IP, a pair of veth, a softirq, the bridge, another pair,
++ * another softirq and IP again, though both sockets live in this very kernel. Here the ends of a
++ * connection find each other when it is set up, and from then on TCP hands its segments straight to
++ * the other socket.
++ *
++ * It is still TCP: numbers, windows, acknowledgements, timers and retransmissions are the usual
++ * ones, only the road is shorter. So any segment may take the usual road at any time. It does when
++ * the other socket is busy, when the connection ends, and when somebody wants to see packets.
++ *
++ * Rules inside of a container are asked about every segment, for with them there is no door. Rules
++ * of the bridge decide about the first packets only, as with the flow offload of nftables.
++ */
++struct tcp_door_wait {
++	spinlock_t lock;
++	struct hlist_head ends;
++};
++
++#define TCP_DOORS 256
++static struct tcp_door_wait tcp_doors[TCP_DOORS] = {
++	[0 ... TCP_DOORS - 1] = { .lock = __SPIN_LOCK_UNLOCKED(tcp_doors.lock) },
++};
++
++/* With tcp_door=0 new connections have no door */
++static bool tcp_door_on __read_mostly = true;
++core_param(tcp_door, tcp_door_on, bool, 0644);
++
++/* The same for both ends */
++static struct tcp_door_wait *tcp_door_wait(const struct sock *sk)
++{
++	const struct inet_sock *inet = inet_sk(sk);
++	u32 addresses = (__force u32)(inet->inet_saddr ^ sk->sk_daddr);
++	u32 ports = (__force u16)inet->inet_sport ^ (__force u16)sk->sk_dport;
++
++	return &tcp_doors[jhash_2words(addresses, ports, 0) % TCP_DOORS];
++}
++
++/* The port of the bridge that the container of this device hangs on */
++static struct net_device *tcp_door_port(struct net_device *dev)
++{
++	const struct net_device_ops *ops = dev->netdev_ops;
++	struct net_device *port = ops->ndo_get_peer_dev ? ops->ndo_get_peer_dev(dev) : NULL;
++
++	return port && netif_is_bridge_port(port) ? port : NULL;
++}
++
++static struct net_device *tcp_door_bridge(const struct sock *sk)
++{
++	struct dst_entry *dst = rcu_dereference(sk->sk_dst_cache);
++	struct net_device *port;
++
++	if (!dst || dst_rtable(dst)->rt_uses_gateway)
++		return NULL;
++	port = tcp_door_port(dst_dev_rcu(dst));
++	return port ? netdev_master_upper_dev_get_rcu(port) : NULL;
++}
++
++/* The connection is set up. The second end to come here finds the first one. Addresses that NAT has
++ * changed on the way don't match, and such a connection has no door.
++ */
++void tcp_door_meet(struct sock *sk)
++{
++	struct inet_sock *inet = inet_sk(sk);
++	struct tcp_sock *tp = tcp_sk(sk), *other;
++	struct net_device *bridge;
++	struct tcp_door_wait *wait;
++
++	/* Servers in Go, Node and Java listen on a socket of IPv6, and over it talk to IPv4 too */
++	if (!READ_ONCE(tcp_door_on) || inet_csk(sk)->icsk_af_ops->queue_xmit != ip_queue_xmit ||
++	    sk->sk_prot->recvmsg != tcp_recvmsg || tp->syn_fastopen_child || sk_is_mptcp(sk) ||
++	    rcu_access_pointer(tp->door) || !hlist_unhashed(&tp->door_node))
++		return;
++#ifdef CONFIG_TCP_MD5SIG
++	if (rcu_access_pointer(tp->md5sig_info))
++		return;
++#endif
++#ifdef CONFIG_TCP_AO
++	if (rcu_access_pointer(tp->ao_info))
++		return;
++#endif
++	rcu_read_lock();
++	bridge = tcp_door_bridge(sk);
++	if (!bridge)
++		goto out;
++
++	wait = tcp_door_wait(sk);
++	spin_lock_bh(&wait->lock);
++	hlist_for_each_entry(other, &wait->ends, door_node) {
++		struct sock *osk = (struct sock *)other;
++
++		if (osk->sk_daddr != inet->inet_saddr || inet_sk(osk)->inet_saddr != sk->sk_daddr ||
++		    osk->sk_dport != inet->inet_sport || inet_sk(osk)->inet_sport != sk->sk_dport ||
++		    tcp_door_bridge(osk) != bridge)
++			continue;
++		sock_hold(sk);
++		sock_hold(osk);
++		rcu_assign_pointer(tp->door, osk);
++		rcu_assign_pointer(other->door, sk);
++		smp_wmb();	/* the other end always sees the list or the door, see tcp_door_shut() */
++		hlist_del_init(&other->door_node);
++		goto unlock;
++	}
++	hlist_add_head(&tp->door_node, &wait->ends);
++unlock:
++	spin_unlock_bh(&wait->lock);
++out:
++	rcu_read_unlock();
++}
++
++/* Whichever end leaves first shuts the door for both. Runs before the addresses are forgotten. */
++void tcp_door_shut(struct sock *sk)
++{
++	struct tcp_sock *tp = tcp_sk(sk);
++	struct tcp_door_wait *wait;
++	struct sock *other;
++
++	/* An end that is still on the list may be meeting the other one right now. First the list, then the door. */
++	if (likely(hlist_unhashed_lockless(&tp->door_node))) {
++		smp_rmb();
++		if (likely(!rcu_access_pointer(tp->door)))
++			return;
++	}
++	wait = tcp_door_wait(sk);
++	spin_lock_bh(&wait->lock);
++	hlist_del_init(&tp->door_node);
++	other = rcu_dereference_protected(tp->door, lockdep_is_held(&wait->lock));
++	if (other) {
++		RCU_INIT_POINTER(tp->door, NULL);
++		RCU_INIT_POINTER(tcp_sk(other)->door, NULL);
++	}
++	spin_unlock_bh(&wait->lock);
++	if (other) {
++		sock_put(other);
++		__sock_put(sk);	/* the caller has its own */
++	}
++}
++
++static bool tcp_door_rules(const struct net *net)
++{
++	int hook, i;
++
++	for (hook = 0; hook < NF_INET_NUMHOOKS; hook++) {
++		const struct nf_hook_entries *e = rcu_dereference(net->nf.hooks_ipv4[hook]);
++
++		for (i = 0; e && i < e->num_hook_entries; i++) {
++			const struct nf_hook_ops *ops = nf_hook_entries_get_hook_ops(e)[i];
++
++			/* A chain of nftables may have any priority. Its NAT comes as that of the kernel. */
++			if (ops->hook_ops_type != NF_HOOK_OP_UNDEFINED && ops->hook_ops_type != NF_HOOK_OP_NAT)
++				return true;
++			switch (ops->priority) {
++			case NF_IP_PRI_CONNTRACK_DEFRAG:
++			case NF_IP_PRI_CONNTRACK:
++			case NF_IP_PRI_NAT_DST:
++			case NF_IP_PRI_NAT_SRC:
++			case NF_IP_PRI_CONNTRACK_HELPER:
++			case NF_IP_PRI_CONNTRACK_CONFIRM:
++				continue;	/* they decide about the first packet */
++			default:
++				return true;
++			}
++		}
++	}
++	return false;
++}
++
++/* Does anybody want to see the packets of this end: tcpdump, tc, XDP, a firewall? */
++static bool tcp_door_watched(struct net_device *dev, struct net_device *port)
++{
++	struct net_device *bridge = port ? netdev_master_upper_dev_get_rcu(port) : NULL;
++
++	return !bridge || !(dev->flags & port->flags & bridge->flags & IFF_UP) ||
++	       dev_nit_active_rcu(dev) || dev_nit_active_rcu(port) || dev_nit_active_rcu(bridge) ||
++	       !qdisc_txq_has_no_queue(netdev_get_tx_queue(dev, 0)) ||
++	       !qdisc_txq_has_no_queue(netdev_get_tx_queue(port, 0)) ||
++	       dev_xdp_prog_count(dev) || dev_xdp_prog_count(port) ||
++#ifdef CONFIG_NETFILTER_INGRESS
++	       rcu_access_pointer(dev->nf_hooks_ingress) || rcu_access_pointer(port->nf_hooks_ingress) ||
++#endif
++#ifdef CONFIG_NETFILTER_EGRESS
++	       rcu_access_pointer(dev->nf_hooks_egress) || rcu_access_pointer(port->nf_hooks_egress) ||
++#endif
++#ifdef CONFIG_NET_XGRESS
++	       rcu_access_pointer(dev->tcx_ingress) || rcu_access_pointer(dev->tcx_egress) ||
++	       rcu_access_pointer(port->tcx_ingress) || rcu_access_pointer(port->tcx_egress) ||
++#endif
++	       tcp_door_rules(dev_net_rcu(dev));
++}
++
++/* Hands a segment to the other end. Returns false if it has to take the usual road. */
++bool tcp_door(struct sock *sk, struct sk_buff *skb)
++{
++	const struct inet_sock *inet = inet_sk(sk);
++	const struct tcphdr *th = tcp_hdr(skb);
++	struct net_device *dev, *port, *other_dev, *other_port;
++	struct dst_entry *dst, *other_dst;
++	enum skb_drop_reason reason;
++	unsigned int length;
++	struct sock *other;
++	struct iphdr *iph;
++
++	/* The usual road copies what the sender may still change (MSG_ZEROCOPY) */
++	if (th->syn || th->fin || th->rst || th->urg || skb_shinfo(skb)->tx_flags || skb_zcopy(skb) ||
++	    cgroup_bpf_enabled(CGROUP_INET_EGRESS) || cgroup_bpf_enabled(CGROUP_INET_INGRESS))
++		return false;
++
++	rcu_read_lock();
++	other = rcu_dereference(tcp_sk(sk)->door);
++	if (!other || !refcount_inc_not_zero(&other->sk_refcnt)) {
++		rcu_read_unlock();
++		return false;
++	}
++
++	/* Both are still on the network, and nobody looks */
++	dst = __sk_dst_check(sk, 0);
++	other_dst = rcu_dereference(other->sk_dst_cache);
++	if (!dst || !other_dst || !dst_check(other_dst, 0))
++		goto put;
++	dev = dst_dev_rcu(dst);
++	port = tcp_door_port(dev);
++	other_dev = dst_dev_rcu(other_dst);
++	other_port = tcp_door_port(other_dev);
++	if (tcp_door_watched(dev, port) || tcp_door_watched(other_dev, other_port))
++		goto put;
++
++	/* Never wait for this lock: we may hold that of sk, and its owner may be on the way here. */
++	local_bh_disable();
++	if (!spin_trylock(&other->sk_lock.slock))
++		goto enable;
++	if (rcu_access_pointer(tcp_sk(other)->door) != sk || other->sk_state != TCP_ESTABLISHED ||
++	    rcu_access_pointer(other->sk_filter)) {
++		bh_unlock_sock(other);
++		goto enable;
++	}
++
++	/* As it would look after the usual road */
++	length = skb->len + sizeof(*iph) + ETH_HLEN;
++	skb_orphan(skb);
++	skb_scrub_packet(skb, true);
++	skb_push(skb, sizeof(*iph));
++	skb_reset_network_header(skb);
++	iph = ip_hdr(skb);
++	*((__be16 *)iph) = htons((4 << 12) | (5 << 8) | (READ_ONCE(inet->tos) & 0xff));
++	iph_set_totlen(iph, skb->len);
++	iph->id = 0;
++	iph->frag_off = htons(IP_DF);
++	iph->ttl = 64;
++	iph->protocol = IPPROTO_TCP;
++	iph->check = 0;
++	iph->saddr = inet->inet_saddr;
++	iph->daddr = inet->inet_daddr;
++	__skb_pull(skb, sizeof(*iph));
++	skb->protocol = htons(ETH_P_IP);
++	skb->skb_iif = other_dev->ifindex;
++	IPCB(skb)->iif = other_dev->ifindex;
++	tcp_v4_fill_cb(skb, iph, th);
++	skb->dev = NULL;
++
++	/* docker stats reads these */
++	dev_sw_netstats_tx_add(dev, 1, length);
++	dev_sw_netstats_tx_add(other_port, 1, length);
++	__TCP_INC_STATS(sock_net(other), TCP_MIB_INSEGS);
++
++	sk_incoming_cpu_update(other);
++	tcp_segs_in(tcp_sk(other), skb);
++	if (!sock_owned_by_user(other)) {
++		tcp_v4_do_rcv(other, skb);
++		bh_unlock_sock(other);
++	} else {
++		reason = tcp_add_backlog(other, skb);
++		if (reason) {	/* it has let the lock go */
++			sk_drops_skbadd(other, skb);
++			sk_skb_reason_drop(other, skb, reason);
++		} else {
++			bh_unlock_sock(other);
++		}
++	}
++	local_bh_enable();
++	rcu_read_unlock();
++	sock_put(other);
++	return true;
++
++enable:
++	local_bh_enable();
++put:
++	rcu_read_unlock();
++	sock_put(other);
++	return false;
++}
++
+ static struct timewait_sock_ops tcp_timewait_sock_ops = {
+ 	.twsk_obj_size	= sizeof(struct tcp_timewait_sock),
+ };
+--- a/net/netfilter/nf_conntrack_proto_tcp.c
++++ b/net/netfilter/nf_conntrack_proto_tcp.c
+@@ -1642,8 +1642,12 @@
+ 	/* "Be conservative in what you do,
+ 	 *  be liberal in what you accept from others."
+ 	 * If it's non-zero, we mark only out of window RST segments as INVALID.
++	 *
++	 * geckon: Neighbours hand most segments to each other past us, see tcp_door().
++	 * The end of such a connection is far out of the window that we have seen,
++	 * and without this we would remember the connection for five days more.
+ 	 */
+-	tn->tcp_be_liberal = 0;
++	tn->tcp_be_liberal = 1;
+ 
+ 	/* If it's non-zero, we turn off RST sequence number check */
+ 	tn->tcp_ignore_invalid_rst = 0;

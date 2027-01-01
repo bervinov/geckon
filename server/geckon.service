@@ -1,0 +1,25 @@
+# How systemd runs geckon on a server, see docs/server.md.
+[Unit]
+Description=Puts idle Docker projects to sleep and wakes them by the first request
+# At a shutdown the order is the opposite: geckon wakes everyone, and only then Docker stops them.
+After=docker.service
+# geckon stops and starts together with Docker, and never starts it: maybe you have stopped it, or it cannot start.
+Requisite=docker.service
+
+[Service]
+ExecStart=/usr/local/bin/geckon daemon
+Restart=always
+RestartSec=3
+# At a shutdown the memory of sleeping projects comes back from swap first, so that databases have time to save their data.
+TimeoutStopSec=90
+# Twice as many as there may be visitors at once. Usually Linux gives a small server fewer than that.
+TasksMax=4096
+StateDirectory=geckon
+RuntimeDirectory=geckon
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=docker.service

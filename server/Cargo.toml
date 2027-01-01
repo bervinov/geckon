@@ -1,0 +1,28 @@
+# geckon for a server with Linux. A package of its own: it does not need the virtual machine and builds anywhere.
+[package]
+name = "geckon-server"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.91"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "geckon"
+path = "../src/server.rs"
+
+[dependencies]
+libc = "0.2"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1"
+
+# Every unsafe block says why it is sound.
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

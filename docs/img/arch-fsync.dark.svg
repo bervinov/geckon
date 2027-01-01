@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 618" width="900" height="618" role="img">
+<title>The way of a write with fsync</title>
+<style>text{font:13px system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif}.t{font-weight:600}.s{font-size:12px}.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;font-size:12px}.a{fill:none;stroke-width:1.5}.dash{stroke-dasharray:5 4}.halo,.svcH,.vmH,.linH,.hostH,.badH,.svcBH,.vmBH{paint-order:stroke;stroke-width:5px;stroke-linejoin:round}.bg{fill:#17181D;stroke:none}text{fill:#F5F5F7}.s{fill:#A8ACB7}.a{stroke:#F5F5F7}.h{fill:#F5F5F7}.cell{fill:#24262D}.halo{stroke:#17181D}.host{fill:#33363F;stroke:#757A86}.hostT{fill:#757A86}.hostC{stroke:#757A86}.hostH{stroke:#33363F}.svc{fill:#1D3557;stroke:#8FBAF3}.svcT{fill:#8FBAF3}.svcC{stroke:#8FBAF3}.svcH{stroke:#1D3557}.vm{fill:#1F3D31;stroke:#7FD3AF}.vmT{fill:#7FD3AF}.vmC{stroke:#7FD3AF}.vmH{stroke:#1F3D31}.lin{fill:#3A2F4D;stroke:#C9B3EE}.linT{fill:#C9B3EE}.linC{stroke:#C9B3EE}.linH{stroke:#3A2F4D}.bad{fill:#4F2319;stroke:#FF9A86}.badT{fill:#FF9A86}.badC{stroke:#FF9A86}.badH{stroke:#4F2319}.svcB{fill:#1A2A42;stroke:#8FBAF3}.svcBH{stroke:#1A2A42}.vmB{fill:#1C3229;stroke:#7FD3AF}.vmBH{stroke:#1C3229}</style>
+<defs><marker id="m" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="h"/></marker></defs>
+<rect width="900" height="618" rx="16" class="bg"/>
+<rect x="16" y="348" width="868" height="148" rx="8" class="vmB" style="stroke-opacity:.5"/>
+<path d="M95 76V604" class="a" style="stroke-width:1;opacity:.55"/>
+<path d="M285 76V604" class="a" style="stroke-width:1;opacity:.55"/>
+<path d="M515 76V604" class="a" style="stroke-width:1;opacity:.55"/>
+<path d="M690 76V604" class="a" style="stroke-width:1;opacity:.55"/>
+<path d="M825 76V604" class="a" style="stroke-width:1;opacity:.55"/>
+<path d="M98 116L282 116" class="a" marker-end="url(#m)"/>
+<text x="190.0" y="109" class="s halo" text-anchor="middle">write()</text>
+<rect x="177.5" y="124" width="215" height="28" rx="6" class="lin" />
+<text x="285.0" y="142" class="s" text-anchor="middle">in the memory of Linux so far</text>
+<path d="M98 182L282 182" class="a" marker-end="url(#m)"/>
+<text x="190.0" y="175" class="s halo" text-anchor="middle">fsync()</text>
+<path d="M288 216L512 216" class="a" marker-end="url(#m)"/>
+<text x="400.0" y="209" class="s halo" text-anchor="middle">data of the file, the journal</text>
+<path d="M518 246L687 246" class="a" marker-end="url(#m)"/>
+<text x="602.5" y="239" class="s halo" text-anchor="middle">pwrite</text>
+<rect x="390.0" y="254" width="250" height="44" rx="6" class="vm" />
+<text x="515.0" y="272" class="s" text-anchor="middle">direct.rs: straight from Linux memory,</text>
+<text x="515.0" y="288" class="s" text-anchor="middle">up to 2 MB on the thread of the CPU</text>
+<path d="M288 332L512 332" class="a" marker-end="url(#m)"/>
+<text x="400.0" y="325" class="s halo" text-anchor="middle">the commit record, “barrier”</text>
+<text x="28" y="366" class="t vmT vmBH">One flush for everybody who has asked before it</text>
+<path d="M693 386L822 386" class="a" marker-end="url(#m)"/>
+<text x="757.5" y="379" class="s vmBH" text-anchor="middle">all before it</text>
+<rect x="390.0" y="366" width="250" height="44" rx="6" class="vm" />
+<text x="515.0" y="384" class="s" text-anchor="middle">ahead.rs: disk space in advance</text>
+<text x="515.0" y="400" class="s" text-anchor="middle">dirty.rs: many pieces at once</text>
+<path d="M518 446L822 446" class="a" marker-end="url(#m)"/>
+<text x="670.0" y="439" class="s vmBH" text-anchor="middle">F_BARRIERFSYNC: before anything that comes later</text>
+<path d="M518 480L822 480" class="a" marker-end="url(#m)"/>
+<text x="670.0" y="473" class="s vmBH" text-anchor="middle">the commit record and the second F_BARRIERFSYNC</text>
+<path d="M512 532L98 532" class="a" marker-end="url(#m)"/>
+<text x="305.0" y="525" class="s halo" text-anchor="middle">done, but only if everything went well</text>
+<rect x="130.0" y="552" width="640" height="44" rx="6" class="bad" />
+<text x="450.0" y="570" class="s" text-anchor="middle">If a flush has failed even once, every fsync after it reports an error until the next start.</text>
+<text x="450.0" y="586" class="s" text-anchor="middle">macOS tells about an error once and then takes the pages for written.</text>
+<rect x="20.0" y="20" width="150" height="52" rx="8" class="lin" />
+<text x="95.0" y="41.5" class="t" text-anchor="middle">a program</text>
+<text x="95.0" y="59.5" class="s" text-anchor="middle">in a container</text>
+<rect x="205.0" y="20" width="160" height="52" rx="8" class="lin" />
+<text x="285.0" y="41.5" class="t" text-anchor="middle">ext4</text>
+<text x="285.0" y="59.5" class="s" text-anchor="middle">Linux, a volume or layer</text>
+<rect x="425.0" y="20" width="180" height="52" rx="8" class="vm" />
+<text x="515.0" y="41.5" class="t" text-anchor="middle">the virtual machine</text>
+<text x="515.0" y="59.5" class="s" text-anchor="middle">virtio/block/</text>
+<rect x="630.0" y="20" width="120" height="52" rx="8" class="host" />
+<text x="690.0" y="41.5" class="t" text-anchor="middle">disk.img</text>
+<text x="690.0" y="59.5" class="s" text-anchor="middle">macOS memory</text>
+<rect x="765.0" y="20" width="120" height="52" rx="8" class="host" />
+<text x="825.0" y="41.5" class="t" text-anchor="middle">the drive</text>
+<text x="825.0" y="59.5" class="s" text-anchor="middle">APFS, SSD</text>
+</svg>

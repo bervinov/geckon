@@ -1,0 +1,5 @@
+/target
+/server/target
+/guest/build
+/PLAN.md
+.DS_Store

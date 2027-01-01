@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 552" width="760" height="552" role="img" aria-label="geckon">
+<style>
+text{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono",monospace;fill:#E8E9ED;white-space:pre;animation:22.41s step-end infinite}
+.command{fill:#fff} .p{fill:#FFBE33} .comment{fill:#9A9EA9} .remark{fill:#FFD98A} .title{fill:#9A9EA9;animation:none}
+.hide{fill:#17181D;animation:22.41s step-end infinite} .page{animation:scroll 22.41s step-end infinite}
+@keyframes r0{0%{opacity:0}1.785%{opacity:1}}
+@keyframes t0{0%{transform:none}1.785%{transform:none;animation-timing-function:steps(74)}7.407%{transform:translateX(585px)}7.408%,100%{transform:translateX(760px)}}
+@keyframes r1{0%{opacity:0}9.639%{opacity:1}}
+@keyframes t1{0%{transform:none}9.639%{transform:none;animation-timing-function:steps(41)}15.886%{transform:translateX(327px)}15.887%,100%{transform:translateX(760px)}}
+@keyframes r2{0%{opacity:0}19.334%{opacity:1}}
+@keyframes r3{0%{opacity:0}19.355%{opacity:1}}
+@keyframes r4{0%{opacity:0}19.355%{opacity:1}}
+@keyframes r5{0%{opacity:0}19.355%{opacity:1}}
+@keyframes r6{0%{opacity:0}19.355%{opacity:1}}
+@keyframes r7{0%{opacity:0}23.379%{opacity:1}}
+@keyframes r8{0%{opacity:0}24.718%{opacity:1}}
+@keyframes r9{0%{opacity:0}31.411%{opacity:1}}
+@keyframes t9{0%{transform:none}31.411%{transform:none;animation-timing-function:steps(41)}37.659%{transform:translateX(327px)}37.660%,100%{transform:translateX(760px)}}
+@keyframes r10{0%{opacity:0}41.145%{opacity:1}}
+@keyframes r11{0%{opacity:0}41.195%{opacity:1}}
+@keyframes r12{0%{opacity:0}41.195%{opacity:1}}
+@keyframes r13{0%{opacity:0}41.195%{opacity:1}}
+@keyframes r14{0%{opacity:0}41.195%{opacity:1}}
+@keyframes r15{0%{opacity:0}41.195%{opacity:1}}
+@keyframes r16{0%{opacity:0}45.218%{opacity:1}}
+@keyframes r17{0%{opacity:0}45.218%{opacity:1}}
+@keyframes t17{0%{transform:none}45.218%{transform:none;animation-timing-function:steps(60)}49.747%{transform:translateX(476px)}49.748%,100%{transform:translateX(760px)}}
+@keyframes r18{0%{opacity:0}51.979%{opacity:1}}
+@keyframes t18{0%{transform:none}51.979%{transform:none;animation-timing-function:steps(81)}64.629%{transform:translateX(640px)}64.630%,100%{transform:translateX(760px)}}
+@keyframes r19{0%{opacity:0}66.942%{opacity:1}}
+@keyframes r20{0%{opacity:0}70.961%{opacity:1}}
+@keyframes r21{0%{opacity:0}70.961%{opacity:1}}
+@keyframes t21{0%{transform:none}70.961%{transform:none;animation-timing-function:steps(53)}79.082%{transform:translateX(421px)}79.083%,100%{transform:translateX(760px)}}
+@keyframes r22{0%{opacity:0}82.592%{opacity:1}}
+@keyframes r23{0%{opacity:0}82.592%{opacity:1}}
+@keyframes r24{0%{opacity:0}82.592%{opacity:1}}
+@keyframes r25{0%{opacity:0}82.592%{opacity:1}}
+@keyframes r26{0%{opacity:0}82.592%{opacity:1}}
+@keyframes r27{0%{opacity:0}82.592%{opacity:1}}
+@keyframes r28{0%{opacity:0}82.592%{opacity:1}}
+@keyframes r29{0%{opacity:0}86.613%{opacity:1}}
+@keyframes scroll{0%{transform:none}82.592%{transform:translateY(-19px)}82.592%{transform:translateY(-38px)}82.592%{transform:translateY(-57px)}86.613%{transform:translateY(-76px)}}
+@media (prefers-reduced-motion:reduce){text,.hide,.page{animation:none!important}.hide{display:none}.page{transform:translateY(-76px)}}
+</style>
+<defs><clipPath id="screen"><rect x="0" y="44" width="760" height="500"/></clipPath>
+<clipPath id="row"><rect x="0" y="0" width="760" height="628"/></clipPath></defs>
+<rect x=".5" y=".5" width="759" height="551" rx="10" fill="#17181D" stroke="#3A3D46"/>
+<circle cx="22" cy="20" r="6" fill="#ff5f57"/><circle cx="42" cy="20" r="6" fill="#febc2e"/><circle cx="62" cy="20" r="6" fill="#28c840"/>
+<text class="title" x="84" y="24">geckon</text>
+<g clip-path="url(#screen)"><g class="page">
+<text class="comment" x="20.0" y="58" style="animation-name:r0"># four projects are up, 10 containers: Django, WordPress, Laravel, Next.js</text>
+<g clip-path="url(#row)"><rect class="hide" x="20.0" y="44" width="585" height="19" style="animation-name:t0"/></g>
+<text class="command" x="20.0" y="77" style="animation-name:r1"><tspan class="p">$ </tspan>geckon status | grep -e memory -e project</text>
+<g clip-path="url(#row)"><rect class="hide" x="35.7" y="63" width="327" height="19" style="animation-name:t1"/></g>
+<text class="output" x="20.0" y="96" style="animation-name:r2">memory  2704 MB</text>
+<text class="output" x="20.0" y="115" style="animation-name:r3">project api - running, sleeps in 13 min</text>
+<text class="output" x="20.0" y="134" style="animation-name:r4">project blog - running, sleeps in 13 min</text>
+<text class="output" x="20.0" y="153" style="animation-name:r5">project shop - running, sleeps in 13 min</text>
+<text class="output" x="20.0" y="172" style="animation-name:r6">project site - running, sleeps in 13 min</text>
+<text class="output" x="20.0" y="191" style="animation-name:r7"></text>
+<text class="remark" x="223.6" y="210" style="animation-name:r8">20 minutes later, nobody has opened them</text>
+<text class="command" x="20.0" y="229" style="animation-name:r9"><tspan class="p">$ </tspan>geckon status | grep -e memory -e project</text>
+<g clip-path="url(#row)"><rect class="hide" x="35.7" y="215" width="327" height="19" style="animation-name:t9"/></g>
+<text class="output" x="20.0" y="248" style="animation-name:r10">memory  795 MB</text>
+<text class="output" x="20.0" y="267" style="animation-name:r11">project api - asleep for 5 min, 516 MB of its memory is on disk</text>
+<text class="output" x="20.0" y="286" style="animation-name:r12">project blog - asleep for 5 min, 81 MB of its memory is on disk</text>
+<text class="output" x="20.0" y="305" style="animation-name:r13">project shop - asleep for 5 min, 305 MB of its memory is on disk</text>
+<text class="output" x="20.0" y="324" style="animation-name:r14">project site - asleep for 5 min, 373 MB of its memory is on disk</text>
+<text class="output" x="20.0" y="343" style="animation-name:r15">sleep   4 of 4 projects asleep, 1.2 GB of their memory is on disk</text>
+<text class="output" x="20.0" y="362" style="animation-name:r16"></text>
+<text class="comment" x="20.0" y="381" style="animation-name:r17"># the first request wakes a project up, nothing is restarted</text>
+<g clip-path="url(#row)"><rect class="hide" x="20.0" y="367" width="476" height="19" style="animation-name:t17"/></g>
+<text class="command" x="20.0" y="400" style="animation-name:r18"><tspan class="p">$ </tspan>curl -s -o /dev/null -w &#x27;%{http_code} in %{time_total} s\n&#x27; http://shop.localhost</text>
+<g clip-path="url(#row)"><rect class="hide" x="35.7" y="386" width="640" height="19" style="animation-name:t18"/></g>
+<text class="output" x="20.0" y="419" style="animation-name:r19">200 in 0.249055 s</text>
+<text class="output" x="20.0" y="438" style="animation-name:r20"></text>
+<text class="command" x="20.0" y="457" style="animation-name:r21"><tspan class="p">$ </tspan>geckon status | grep -e memory -e shop | grep -v http</text>
+<g clip-path="url(#row)"><rect class="hide" x="35.7" y="443" width="421" height="19" style="animation-name:t21"/></g>
+<text class="output" x="20.0" y="476" style="animation-name:r22">memory  954 MB</text>
+<text class="output" x="20.0" y="495" style="animation-name:r23">port    8081/tcp shop-laravel.test-1</text>
+<text class="output" x="20.0" y="514" style="animation-name:r24">project api - asleep for 5 min, 516 MB of its memory is on disk</text>
+<text class="output" x="20.0" y="533" style="animation-name:r25">project blog - asleep for 5 min, 81 MB of its memory is on disk</text>
+<text class="output" x="20.0" y="552" style="animation-name:r26">project shop - running, sleeps in 14 min</text>
+<text class="output" x="20.0" y="571" style="animation-name:r27">project site - asleep for 5 min, 373 MB of its memory is on disk</text>
+<text class="output" x="20.0" y="590" style="animation-name:r28">sleep   3 of 4 projects asleep, 971 MB of their memory is on disk</text>
+<text class="output" x="20.0" y="609" style="animation-name:r29"></text>
+</g></g>
+</svg>

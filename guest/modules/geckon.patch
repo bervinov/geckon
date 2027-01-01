@@ -1,0 +1,2828 @@
+--- a/drivers/block/virtio_blk.c
++++ b/drivers/block/virtio_blk.c
+@@ -5,6 +5,7 @@
+ #include <linux/blkdev.h>
+ #include <linux/hdreg.h>
+ #include <linux/module.h>
++#include <linux/tracepoint.h>
+ #include <linux/mutex.h>
+ #include <linux/interrupt.h>
+ #include <linux/virtio.h>
+@@ -12,6 +13,9 @@
+ #include <linux/scatterlist.h>
+ #include <linux/string_helpers.h>
+ #include <linux/idr.h>
++#include <linux/io.h>
++#include <linux/sched/stat.h>
++#include <asm/arch_timer.h>
+ #include <linux/blk-mq.h>
+ #include <linux/numa.h>
+ #include <linux/vmalloc.h>
+@@ -41,6 +45,11 @@
+ module_param(poll_queues, uint, 0644);
+ MODULE_PARM_DESC(poll_queues, "The number of dedicated virtqueues for polling I/O");
+ 
++/* geckon: the host maps the disk into guest memory, small reads are copied right from there. */
++static unsigned int window_read = 64 << 10;
++module_param(window_read, uint, 0644);
++MODULE_PARM_DESC(window_read, "The largest read in bytes to take from the window of the disk");
++
+ static int major;
+ static DEFINE_IDA(vd_index_ida);
+ 
+@@ -52,6 +61,21 @@
+ 	char name[VQ_NAME_LEN];
+ } ____cacheline_aligned_in_smp;
+ 
++/*
++ * geckon: Reading from the window something that isn't in the cache of the host
++ * stops the CPU until the drive answers, and drives like many requests at once.
++ * So whatever hasn't been read or written yet goes the usual way.
++ */
++#define VIRTBLK_HOST_PAGE_SHIFT	14
++/* Copying takes a few microseconds, the drive needs a hundred. */
++#define VIRTBLK_SLOW_US		50
++
++/* geckon: in the priority of a request, which Linux doesn't use that far */
++#define VIRTBLK_WAITED_FOR	(1U << 31)
++#define VIRTBLK_DURABLE		(1U << 30)
++#define VIRTBLK_NO_HURRY	(1U << 29)
++#define VIRTBLK_JOURNAL		(1U << 28)
++
+ struct virtio_blk {
+ 	/*
+ 	 * This mutex must be held by anything that may run after
+@@ -83,6 +107,16 @@
+ 
+ 	/* For zoned device */
+ 	unsigned int zone_sectors;
++
++	/* The disk in memory, or NULL */
++	void *window;
++	u64 window_size;
++	/* The pages of the host that should be in its cache */
++	unsigned long *cached;
++	/* Grows with slow reads from the window, falls with quick ones */
++	int doubt;
++	/* The host can flush before and after a write, see virtblk_join_flush() */
++	bool barrier;
+ };
+ 
+ struct virtblk_req {
+@@ -257,6 +291,9 @@
+ 		break;
+ 	case REQ_OP_WRITE:
+ 		type = VIRTIO_BLK_T_OUT;
++		/* geckon: see virtblk_join_flush() */
++		if ((req->cmd_flags & REQ_DRV) && virtio_has_feature(vdev, VIRTIO_BLK_F_BARRIER))
++			type |= VIRTIO_BLK_T_BARRIER;
+ 		sector = blk_rq_pos(req);
+ 		break;
+ 	case REQ_OP_FLUSH:
+@@ -341,11 +378,29 @@
+ 						vbr->in_hdr.zone_append.sector);
+ }
+ 
++/* geckon: now the host has these pages in its cache. */
++static void virtblk_set_cached(struct virtio_blk *vblk, struct request *req)
++{
++	u64 from = blk_rq_pos(req) << SECTOR_SHIFT, to = from + blk_rq_bytes(req);
++	unsigned long page;
++
++	if (!vblk->cached || to > vblk->window_size ||
++	    (req_op(req) != REQ_OP_READ && req_op(req) != REQ_OP_WRITE))
++		return;
++	for (page = from >> VIRTBLK_HOST_PAGE_SHIFT;
++	     page << VIRTBLK_HOST_PAGE_SHIFT < to; page++)
++		if (!test_bit(page, vblk->cached))
++			set_bit(page, vblk->cached);
++}
++
+ static inline void virtblk_request_done(struct request *req)
+ {
+ 	struct virtblk_req *vbr = blk_mq_rq_to_pdu(req);
+ 	blk_status_t status = virtblk_result(virtblk_vbr_status(vbr));
+ 
++	if (status == BLK_STS_OK)
++		virtblk_set_cached(req->mq_hctx->queue->queuedata, req);
++
+ 	virtblk_unmap_data(req, vbr);
+ 	virtblk_cleanup_cmd(req);
+ 
+@@ -381,18 +436,57 @@
+ 	spin_unlock_irqrestore(&vblk->vqs[qid].lock, flags);
+ }
+ 
++/*
++ * geckon: The host does small requests before it returns from the notification,
++ * so there is no need for an interrupt: it stays off meanwhile, and whatever is
++ * ready is completed right here.
++ */
++static bool virtblk_kick_prepare(struct virtio_blk_vq *vq)
++{
++	virtqueue_disable_cb(vq->vq);
++	return virtqueue_kick_prepare(vq->vq);
++}
++
++static void virtblk_notify(struct virtio_blk *vblk, struct virtio_blk_vq *vq,
++			   bool kick)
++{
++	struct rq_list done = { };
++	struct virtblk_req *vbr;
++	struct request *req;
++	unsigned long flags;
++	unsigned int len;
++
++	if (kick)
++		virtqueue_notify(vq->vq);
++
++	spin_lock_irqsave(&vq->lock, flags);
++	do {
++		virtqueue_disable_cb(vq->vq);
++		while ((vbr = virtqueue_get_buf(vq->vq, &len)) != NULL)
++			rq_list_add_tail(&done, blk_mq_rq_from_pdu(vbr));
++	} while (!virtqueue_enable_cb(vq->vq));
++
++	/* In case queue is stopped waiting for more buffers. */
++	if (!rq_list_empty(&done))
++		blk_mq_start_stopped_hw_queues(vblk->disk->queue, true);
++	spin_unlock_irqrestore(&vq->lock, flags);
++
++	while ((req = rq_list_pop(&done)))
++		virtblk_request_done(req);
++}
++
+ static void virtio_commit_rqs(struct blk_mq_hw_ctx *hctx)
+ {
+ 	struct virtio_blk *vblk = hctx->queue->queuedata;
+ 	struct virtio_blk_vq *vq = &vblk->vqs[hctx->queue_num];
++	unsigned long flags;
+ 	bool kick;
+ 
+-	spin_lock_irq(&vq->lock);
+-	kick = virtqueue_kick_prepare(vq->vq);
+-	spin_unlock_irq(&vq->lock);
++	spin_lock_irqsave(&vq->lock, flags);
++	kick = virtblk_kick_prepare(vq);
++	spin_unlock_irqrestore(&vq->lock, flags);
+ 
+-	if (kick)
+-		virtqueue_notify(vq->vq);
++	virtblk_notify(vblk, vq, kick);
+ }
+ 
+ static blk_status_t virtblk_fail_to_queue(struct request *req, int rc)
+@@ -408,6 +502,33 @@
+ 	}
+ }
+ 
++/*
++ * geckon: A CPU without other tasks would go to sleep until the write is done. The
++ * host may as well keep it until the end, that takes less time than to wake a
++ * thread there and this CPU here. Interrupts come to the first CPU.
++ */
++static bool virtblk_no_hurry(struct request *req)
++{
++	return req_op(req) == REQ_OP_WRITE && raw_smp_processor_id() != 0 &&
++	       single_task_running();
++}
++
++/*
++ * geckon: If one of these fails, ext4 can't commit the transaction. It discards the
++ * blocks the transaction has freed all the same, and the files they still belong to
++ * come back with the next mount. So the host has to know when to stop discarding.
++ */
++static bool virtblk_is_journal(struct request *req)
++{
++	struct bio *bio;
++
++	if (req_op(req) == REQ_OP_WRITE)
++		__rq_for_each_bio(bio, req)
++			if (bio->bi_opf & REQ_META)
++				return true;
++	return false;
++}
++
+ static blk_status_t virtblk_prep_rq(struct blk_mq_hw_ctx *hctx,
+ 					struct virtio_blk *vblk,
+ 					struct request *req,
+@@ -425,11 +546,67 @@
+ 		return virtblk_fail_to_queue(req, -ENOMEM);
+ 	vbr->sg_table.nents = num;
+ 
++	/* geckon: the host may read it at once, somebody is waiting */
++	if (req_op(req) == REQ_OP_READ && !(req->cmd_flags & REQ_RAHEAD))
++		vbr->out_hdr.ioprio |= cpu_to_virtio32(vblk->vdev, VIRTBLK_WAITED_FOR);
++	if (req_op(req) == REQ_OP_WRITE && (req->cmd_flags & REQ_FUA))
++		vbr->out_hdr.ioprio |= cpu_to_virtio32(vblk->vdev, VIRTBLK_DURABLE);
++	if (virtblk_no_hurry(req))
++		vbr->out_hdr.ioprio |= cpu_to_virtio32(vblk->vdev, VIRTBLK_NO_HURRY);
++	if (virtblk_is_journal(req))
++		vbr->out_hdr.ioprio |= cpu_to_virtio32(vblk->vdev, VIRTBLK_JOURNAL);
++
+ 	blk_mq_start_request(req);
+ 
+ 	return BLK_STS_OK;
+ }
+ 
++/*
++ * geckon: One slow read means nothing, the host may have been busy. If they are not
++ * rare, it has dropped a part of the disk from its cache. There is no telling which.
++ */
++static void virtblk_judge(struct virtio_blk *vblk, u64 start)
++{
++	u64 took = (read_sysreg(cntvct_el0) - start) * USEC_PER_SEC;
++	int doubt = READ_ONCE(vblk->doubt);
++
++	if (took <= (u64)VIRTBLK_SLOW_US * arch_timer_get_cntfrq()) {
++		if (doubt)
++			WRITE_ONCE(vblk->doubt, doubt - 1);
++	} else if (doubt < 64) {
++		WRITE_ONCE(vblk->doubt, doubt + 16);
++	} else {
++		WRITE_ONCE(vblk->doubt, 0);
++		bitmap_zero(vblk->cached, vblk->window_size >> VIRTBLK_HOST_PAGE_SHIFT);
++	}
++}
++
++static bool virtblk_read_window(struct virtio_blk *vblk, struct request *req)
++{
++	u64 from = blk_rq_pos(req) << SECTOR_SHIFT, to = from + blk_rq_bytes(req);
++	struct req_iterator iter;
++	struct bio_vec part;
++	unsigned long end;
++	u64 start;
++
++	if (!vblk->cached || req_op(req) != REQ_OP_READ ||
++	    to - from > READ_ONCE(window_read) || to > vblk->window_size)
++		return false;
++	end = DIV_ROUND_UP_ULL(to, 1 << VIRTBLK_HOST_PAGE_SHIFT);
++	if (find_next_zero_bit(vblk->cached, end, from >> VIRTBLK_HOST_PAGE_SHIFT) < end)
++		return false;
++
++	blk_mq_start_request(req);
++	start = read_sysreg(cntvct_el0);
++	rq_for_each_segment(part, req, iter) {
++		memcpy_to_bvec(&part, vblk->window + from);
++		from += part.bv_len;
++	}
++	virtblk_judge(vblk, start);
++	blk_mq_end_request(req, BLK_STS_OK);
++	return true;
++}
++
+ static blk_status_t virtio_queue_rq(struct blk_mq_hw_ctx *hctx,
+ 			   const struct blk_mq_queue_data *bd)
+ {
+@@ -442,6 +619,13 @@
+ 	blk_status_t status;
+ 	int err;
+ 
++	if (virtblk_read_window(vblk, req)) {
++		/* It may be the last one after others that wait for a kick. */
++		if (bd->last)
++			virtio_commit_rqs(hctx);
++		return BLK_STS_OK;
++	}
++
+ 	status = virtblk_prep_rq(hctx, vblk, req, vbr);
+ 	if (unlikely(status))
+ 		return status;
+@@ -460,12 +644,12 @@
+ 		return virtblk_fail_to_queue(req, err);
+ 	}
+ 
+-	if (bd->last && virtqueue_kick_prepare(vblk->vqs[qid].vq))
++	if (bd->last && virtblk_kick_prepare(&vblk->vqs[qid]))
+ 		notify = true;
+ 	spin_unlock_irqrestore(&vblk->vqs[qid].lock, flags);
+ 
+-	if (notify)
+-		virtqueue_notify(vblk->vqs[qid].vq);
++	if (bd->last)
++		virtblk_notify(vblk, &vblk->vqs[qid], notify);
+ 	return BLK_STS_OK;
+ }
+ 
+@@ -477,8 +661,8 @@
+ 	return virtblk_prep_rq(req->mq_hctx, vblk, req, vbr) == BLK_STS_OK;
+ }
+ 
+-static void virtblk_add_req_batch(struct virtio_blk_vq *vq,
+-		struct rq_list *rqlist)
++static void virtblk_add_req_batch(struct virtio_blk *vblk,
++		struct virtio_blk_vq *vq, struct rq_list *rqlist)
+ {
+ 	struct request *req;
+ 	unsigned long flags;
+@@ -498,15 +682,15 @@
+ 		}
+ 	}
+ 
+-	kick = virtqueue_kick_prepare(vq->vq);
++	kick = virtblk_kick_prepare(vq);
+ 	spin_unlock_irqrestore(&vq->lock, flags);
+ 
+-	if (kick)
+-		virtqueue_notify(vq->vq);
++	virtblk_notify(vblk, vq, kick);
+ }
+ 
+ static void virtio_queue_rqs(struct rq_list *rqlist)
+ {
++	struct virtio_blk *vblk = NULL;
+ 	struct rq_list submit_list = { };
+ 	struct rq_list requeue_list = { };
+ 	struct virtio_blk_vq *vq = NULL;
+@@ -515,8 +699,12 @@
+ 	while ((req = rq_list_pop(rqlist))) {
+ 		struct virtio_blk_vq *this_vq = get_virtio_blk_vq(req->mq_hctx);
+ 
++		vblk = req->mq_hctx->queue->queuedata;
++		if (virtblk_read_window(vblk, req))
++			continue;
++
+ 		if (vq && vq != this_vq)
+-			virtblk_add_req_batch(vq, &submit_list);
++			virtblk_add_req_batch(vblk, vq, &submit_list);
+ 		vq = this_vq;
+ 
+ 		if (virtblk_prep_rq_batch(req))
+@@ -526,7 +714,7 @@
+ 	}
+ 
+ 	if (vq)
+-		virtblk_add_req_batch(vq, &submit_list);
++		virtblk_add_req_batch(vblk, vq, &submit_list);
+ 	*rqlist = requeue_list;
+ }
+ 
+@@ -1498,6 +1686,31 @@
+ 	return 0;
+ }
+ 
++static void virtblk_free_cached(void *cached)
++{
++	kvfree(cached);
++}
++
++static void virtblk_find_window(struct virtio_blk *vblk)
++{
++	struct virtio_shm_region region;
++
++	if (!virtio_get_shm_region(vblk->vdev, &region, 0))
++		return;
++	vblk->window = devm_memremap(&vblk->vdev->dev, region.addr, region.len, MEMREMAP_WB);
++	if (IS_ERR(vblk->window)) {
++		vblk->window = NULL;
++		return;
++	}
++	vblk->window_size = region.len;
++	/* That's megabytes for a big disk, too much for one piece */
++	vblk->cached = kvcalloc(BITS_TO_LONGS(region.len >> VIRTBLK_HOST_PAGE_SHIFT),
++				sizeof(long), GFP_KERNEL);
++	if (vblk->cached &&
++	    devm_add_action_or_reset(&vblk->vdev->dev, virtblk_free_cached, vblk->cached))
++		vblk->cached = NULL;
++}
++
+ static int virtblk_probe(struct virtio_device *vdev)
+ {
+ 	struct virtio_blk *vblk;
+@@ -1530,6 +1743,10 @@
+ 
+ 	vblk->vdev = vdev;
+ 	vblk->disk = NULL;
++	vblk->window = NULL;
++	vblk->cached = NULL;
++	vblk->doubt = 0;
++	vblk->barrier = virtio_has_feature(vdev, VIRTIO_BLK_F_BARRIER);
+ 
+ 	INIT_WORK(&vblk->config_work, virtblk_config_changed_work);
+ 
+@@ -1574,6 +1791,9 @@
+ 
+ 	if (virtblk_get_cache_mode(vdev))
+ 		lim.features |= BLK_FEAT_WRITE_CACHE;
++	/* An older host would write and say nothing about the flush */
++	if (vblk->barrier)
++		lim.features |= BLK_FEAT_FUA;
+ 
+ 	vblk->disk = blk_mq_alloc_disk(&vblk->tag_set, &lim, vblk);
+ 	if (IS_ERR(vblk->disk)) {
+@@ -1596,6 +1816,7 @@
+ 
+ 	virtblk_update_capacity(vblk, false);
+ 	virtio_device_ready(vdev);
++	virtblk_find_window(vblk);
+ 
+ 	/*
+ 	 * All steps that follow use the VQs therefore they need to be
+@@ -1740,7 +1961,7 @@
+ 	VIRTIO_BLK_F_RO, VIRTIO_BLK_F_BLK_SIZE,
+ 	VIRTIO_BLK_F_FLUSH, VIRTIO_BLK_F_TOPOLOGY, VIRTIO_BLK_F_CONFIG_WCE,
+ 	VIRTIO_BLK_F_MQ, VIRTIO_BLK_F_DISCARD, VIRTIO_BLK_F_WRITE_ZEROES,
+-	VIRTIO_BLK_F_SECURE_ERASE, VIRTIO_BLK_F_ZONED,
++	VIRTIO_BLK_F_SECURE_ERASE, VIRTIO_BLK_F_ZONED, VIRTIO_BLK_F_BARRIER,
+ };
+ 
+ static struct virtio_driver virtio_blk = {
+@@ -1761,6 +1982,32 @@
+ 	.reset_done			= virtblk_reset_done,
+ };
+ 
++/*
++ * geckon: The last block of a commit is a write with a flush before it and another one behind it.
++ * The block layer makes two requests of that and sends the second when the first is done. Our
++ * host does it all in one go and in the same order, so Linux doesn't have to wake up in between.
++ * The feature and the bit are left from very old hosts, but their barriers didn't flush.
++ */
++static void virtblk_join_flush(void *unused, struct bio *bio)
++{
++	const blk_opf_t both = REQ_PREFLUSH | REQ_FUA;
++	struct gendisk *disk = bio->bi_bdev->bd_disk;
++	struct virtio_blk *vblk = disk->private_data;
++
++	if (disk->fops == &virtblk_fops && vblk->barrier && bio_op(bio) == REQ_OP_WRITE &&
++	    (bio->bi_opf & both) == both && bio_sectors(bio))
++		bio->bi_opf = (bio->bi_opf & ~REQ_PREFLUSH) | REQ_DRV;
++}
++
++/* The block layer has no better place for it. Without it everything works, only slower. */
++static struct tracepoint *virtblk_bio_queue;
++
++static void __init virtblk_find_bio_queue(struct tracepoint *tp, void *unused)
++{
++	if (!strcmp(tp->name, "block_bio_queue"))
++		virtblk_bio_queue = tp;
++}
++
+ static int __init virtio_blk_init(void)
+ {
+ 	int error;
+@@ -1778,6 +2025,11 @@
+ 	error = register_virtio_driver(&virtio_blk);
+ 	if (error)
+ 		goto out_unregister_blkdev;
++
++	for_each_kernel_tracepoint(virtblk_find_bio_queue, NULL);
++	if (!virtblk_bio_queue ||
++	    tracepoint_probe_register(virtblk_bio_queue, virtblk_join_flush, NULL))
++		pr_warn("virtio_blk: a commit takes two requests\n");
+ 	return 0;
+ 
+ out_unregister_blkdev:
+@@ -1789,6 +2041,9 @@
+ 
+ static void __exit virtio_blk_fini(void)
+ {
++	if (virtblk_bio_queue)
++		tracepoint_probe_unregister(virtblk_bio_queue, virtblk_join_flush, NULL);
++	tracepoint_synchronize_unregister();
+ 	unregister_virtio_driver(&virtio_blk);
+ 	unregister_blkdev(major, "virtblk");
+ 	destroy_workqueue(virtblk_wq);
+--- a/fs/fuse/args.h
++++ b/fs/fuse/args.h
+@@ -44,6 +44,8 @@
+ 	bool abort_on_kill:1;
+ 	/* server requested io-uring zero-copy for this op */
+ 	bool zero_copy:1;
++	/* geckon: the file to be removed is open, the host must keep it */
++	bool busy:1;
+ 	struct fuse_in_arg in_args[4];
+ 	struct fuse_arg out_args[2];
+ 	void (*end)(struct fuse_args *args, int error);
+--- a/fs/fuse/dev.c
++++ b/fs/fuse/dev.c
+@@ -822,6 +822,7 @@
+ 	req->in.h.gid = args->gid;
+ 	req->in.h.pid = args->pid;
+ 	req->args = args;
++	req->in.h.padding = args->busy;
+ 	if (args->is_ext)
+ 		req->in.h.total_extlen = args->in_args[args->ext_idx].size / 8;
+ 	if (args->end)
+--- a/fs/fuse/dir.c
++++ b/fs/fuse/dir.c
+@@ -9,6 +9,7 @@
+ 
+ #include <linux/pagemap.h>
+ #include <linux/file.h>
++#include <linux/fsnotify.h>
+ #include <linux/fs_context.h>
+ #include <linux/moduleparam.h>
+ #include <linux/sched.h>
+@@ -20,6 +21,8 @@
+ #include <linux/security.h>
+ #include <linux/types.h>
+ #include <linux/kernel.h>
++#include <asm/syscall.h>
++#include <asm/unistd.h>
+ 
+ static bool __read_mostly allow_sys_admin_access;
+ module_param(allow_sys_admin_access, bool, 0644);
+@@ -96,6 +99,9 @@
+ 
+ struct fuse_dentry {
+ 	u64 time;
++	u32 geckon_change;
++	u32 geckon_names;
++	u64 geckon_twin;		/* see geckon_respelled() */
+ 	u64 epoch;
+ 	union {
+ 		struct rcu_head rcu;
+@@ -304,6 +310,8 @@
+  */
+ void fuse_change_entry_timeout(struct dentry *entry, struct fuse_entry_out *o)
+ {
++	/* geckon: change counter of the directory */
++	((struct fuse_dentry *) entry->d_fsdata)->geckon_change = o->generation >> 32;
+ 	fuse_dentry_settime(entry,
+ 		fuse_time_to_jiffies(o->entry_valid, o->entry_valid_nsec));
+ }
+@@ -322,8 +330,27 @@
+ 	fuse_invalidate_attr_mask(inode, STATX_BASIC_STATS);
+ }
+ 
++/*
++ * geckon: On the Mac a new name may match a name that did not exist in another
++ * spelling (README, readme), so all negative dentries of @dir expire.
++ */
++static void geckon_name_added(struct inode *dir)
++{
++	WRITE_ONCE(get_fuse_inode(dir)->geckon_names,
++		   get_fuse_inode(dir)->geckon_names + 1);
++}
++
+ static void fuse_dir_changed(struct inode *dir)
+ {
++	struct fuse_inode *fi = get_fuse_inode(dir);
++
++	/*
++	 * geckon: The host vouches for attributes for an hour, so an answer
++	 * that is still on its way must not bring the old ones back.
++	 */
++	spin_lock(&fi->lock);
++	fi->attr_version = atomic64_inc_return(&get_fuse_conn(dir)->attr_version);
++	spin_unlock(&fi->lock);
+ 	fuse_invalidate_attr_mask(dir, FUSE_STATX_MODDIR);
+ 	inode_maybe_inc_iversion(dir, false);
+ }
+@@ -379,6 +406,92 @@
+ 	args->out_args[0].value = outarg;
+ }
+ 
++/* geckon: somebody may watch a file that has been replaced or deleted on the Mac */
++static void geckon_gone(struct inode *inode)
++{
++	if (!get_fuse_conn(inode)->geckon_changes)
++		return;
++	fsnotify_inode(inode, FS_ATTRIB);
++	fsnotify_inode(inode, FS_DELETE_SELF);
++}
++
++/*
++ * geckon: The host writes a path that has changed on the Mac to
++ * /sys/module/fuse/parameters/changed, and programs that watch it with inotify
++ * get the events they would get on Linux.  The path follows a '+' if the name
++ * is new or gone, a '~' if somebody is still writing to the file, a '!' if the
++ * writer has closed it since then, and any other character otherwise.
++ */
++static int geckon_changed_set(const char *val, const struct kernel_param *kp)
++{
++	char *text, *name;
++	struct path path;
++	int err;
++
++	if (!*val)
++		return -EINVAL;
++	text = kstrdup(val + 1, GFP_KERNEL);
++	if (!text)
++		return -ENOMEM;
++	text[strcspn(text, "\n")] = 0;
++	err = kern_path(text, 0, &path);
++	name = strrchr(text, '/');
++	if (!err) {
++		struct inode *inode = d_inode(path.dentry);
++
++		if (path.dentry->d_sb->s_magic == FUSE_SUPER_MAGIC) {
++			struct dentry *parent = dget_parent(path.dentry);
++
++			if (*val == '+')
++				fsnotify_name(S_ISDIR(inode->i_mode) ?
++						FS_CREATE | FS_ISDIR : FS_CREATE,
++					      inode, FSNOTIFY_EVENT_INODE,
++					      d_inode(parent),
++					      &path.dentry->d_name, 0);
++			dput(parent);
++			if (S_ISREG(inode->i_mode)) {
++				if (*val != '!')
++					fsnotify_dentry(path.dentry, FS_MODIFY);
++				if (*val != '~')
++					fsnotify_dentry(path.dentry,
++							FS_CLOSE_WRITE);
++			}
++		}
++		path_put(&path);
++	} else if (err == -ENOENT && *val == '+' && name) {
++		struct qstr last = QSTR(name + 1);
++
++		*name = 0;
++		err = kern_path(text, LOOKUP_DIRECTORY, &path);
++		if (!err) {
++			if (path.dentry->d_sb->s_magic == FUSE_SUPER_MAGIC)
++				fsnotify_name(FS_DELETE, d_inode(path.dentry),
++					      FSNOTIFY_EVENT_INODE,
++					      d_inode(path.dentry), &last, 0);
++			path_put(&path);
++		}
++	}
++	kfree(text);
++	return err;
++}
++
++static const struct kernel_param_ops geckon_changed_ops = {
++	.set = geckon_changed_set,
++};
++module_param_cb(changed, &geckon_changed_ops, NULL, 0200);
++
++/*
++ * geckon: The name to be replaced by rename() need not be looked up again if the
++ * host would have told about its change.
++ */
++static bool geckon_known(struct inode *dir, struct inode *inode,
++			unsigned int flags)
++{
++	return inode && get_fuse_conn(dir)->geckon_changes &&
++	       test_bit(FUSE_I_WATCHED, &get_fuse_inode(dir)->state) &&
++	       !(flags & (LOOKUP_EXCL | LOOKUP_REVAL));
++}
++
+ /*
+  * Check whether the dentry is still valid
+  *
+@@ -388,6 +501,48 @@
+  * the lookup once more.  If the lookup results in the same inode,
+  * then refresh the attributes, timeouts and mark the dentry valid.
+  */
++/*
++ * geckon: Two names of one file in a directory of the Mac are either hard links
++ * or one name in different case, or in different Unicode forms.
++ */
++static bool geckon_one_name(struct inode *inode, struct dentry *a,
++			   struct dentry *b)
++{
++	return S_ISDIR(inode->i_mode) || inode->i_nlink == 1 ||
++	       !strcasecmp(a->d_name.name, b->d_name.name);
++}
++
++/*
++ * geckon: "mv Case case" must reach the Mac, which knows what to do, but
++ * vfs_rename() does nothing if both names lead to one inode.  So if the target
++ * @entry looks like another spelling of a name of @inode, the VFS is told that
++ * there is no such file.  fuse_rename2() checks that the file being renamed is
++ * the same one, or else asks for LOOKUP_REVAL, which shows the target as it is.
++ */
++static bool geckon_respelled(struct inode *dir, struct dentry *entry,
++			    struct inode *inode, unsigned int flags)
++{
++	struct dentry *alias;
++	bool found = false;
++
++	if (!(flags & LOOKUP_RENAME_TARGET) || (flags & LOOKUP_REVAL) ||
++	    !get_fuse_conn(dir)->geckon_changes)
++		return false;
++	spin_lock(&inode->i_lock);
++	for_each_alias(alias, inode) {
++		if (alias == entry)
++			continue;
++		spin_lock(&alias->d_lock);
++		found = !d_unhashed(alias) && d_inode(alias->d_parent) == dir &&
++			geckon_one_name(inode, alias, entry);
++		spin_unlock(&alias->d_lock);
++		if (found)
++			break;
++	}
++	spin_unlock(&inode->i_lock);
++	return found;
++}
++
+ static int fuse_dentry_revalidate(struct inode *dir, const struct qstr *name,
+ 				  struct dentry *entry, unsigned int flags)
+ {
+@@ -405,8 +560,14 @@
+ 	inode = d_inode_rcu(entry);
+ 	if (inode && fuse_is_bad(inode))
+ 		goto invalid;
++	else if (inode && geckon_respelled(dir, entry, inode, flags))
++		goto invalid;
+ 	else if (time_before64(fuse_dentry_time(entry), get_jiffies_64()) ||
+-		 (flags & (LOOKUP_EXCL | LOOKUP_REVAL | LOOKUP_RENAME_TARGET))) {
++		 geckon_changed(fc, get_node_id(dir), fd->geckon_change) ||
++		 (!inode && fc->geckon_changes && fd->geckon_names !=
++				READ_ONCE(get_fuse_inode(dir)->geckon_names)) ||
++		 ((flags & (LOOKUP_EXCL | LOOKUP_REVAL | LOOKUP_RENAME_TARGET)) &&
++		  !geckon_known(dir, inode, flags))) {
+ 		struct fuse_entry_out outarg;
+ 		FUSE_ARGS(args);
+ 		struct fuse_forget_link *forget;
+@@ -440,6 +601,7 @@
+ 			    (bool) IS_AUTOMOUNT(inode) != (bool) (outarg.attr.flags & FUSE_ATTR_SUBMOUNT)) {
+ 				fuse_chan_queue_forget(fm->fc->chan, forget,
+ 						  outarg.nodeid, 1);
++				geckon_gone(inode);
+ 				goto invalid;
+ 			}
+ 			spin_lock(&fi->lock);
+@@ -449,6 +611,8 @@
+ 		kfree(forget);
+ 		if (ret == -ENOMEM || ret == -EINTR)
+ 			goto out;
++		if (ret == -ENOENT)
++			geckon_gone(inode);
+ 		if (ret || fuse_invalid_attr(&outarg.attr) ||
+ 		    fuse_stale_inode(inode, outarg.generation, &outarg.attr))
+ 			goto invalid;
+@@ -615,6 +779,8 @@
+ static struct dentry *fuse_lookup(struct inode *dir, struct dentry *entry,
+ 				  unsigned int flags)
+ {
++	const unsigned int new_folder = LOOKUP_CREATE | LOOKUP_EXCL |
++					LOOKUP_DIRECTORY;
+ 	struct fuse_entry_out outarg;
+ 	struct fuse_conn *fc;
+ 	struct inode *inode;
+@@ -627,6 +793,17 @@
+ 		return ERR_PTR(-EIO);
+ 
+ 	fc = get_fuse_conn_super(dir->i_sb);
++
++	/*
++	 * geckon: A folder that is about to be made is most likely new, and the
++	 * Mac refuses a name that exists.  But mkdir() must get as far as the
++	 * Mac, or it would fail with -EACCES where -EEXIST is expected.
++	 */
++	if ((flags & (new_folder | LOOKUP_REVAL)) == new_folder &&
++	    fc->geckon_changes && entry->d_name.len <= fc->name_max &&
++	    !inode_permission(&nop_mnt_idmap, dir, MAY_WRITE | MAY_EXEC))
++		return NULL;
++
+ 	epoch = atomic_read(&fc->epoch);
+ 
+ 	locked = fuse_lock_inode(dir);
+@@ -644,6 +821,14 @@
+ 	if (inode && get_node_id(inode) == FUSE_ROOT_ID)
+ 		goto out_iput;
+ 
++	if (inode && geckon_respelled(dir, entry, inode, flags)) {
++		((struct fuse_dentry *) entry->d_fsdata)->geckon_twin =
++			get_node_id(inode);
++		iput(inode);
++		inode = NULL;
++		outarg_valid = false;
++	}
++
+ 	/* Set before the dentry is visible, or a racing lookup invalidates it */
+ 	fuse_dentry_set_epoch(entry, epoch);
+ 	newent = d_splice_alias(inode, entry);
+@@ -655,10 +840,14 @@
+ 		entry = newent;
+ 		fuse_dentry_set_epoch(entry, epoch);
+ 	}
+-	if (outarg_valid)
++	if (outarg_valid) {
++		/* The directory is locked, so nobody is adding names to it */
++		((struct fuse_dentry *) entry->d_fsdata)->geckon_names =
++			READ_ONCE(get_fuse_inode(dir)->geckon_names);
+ 		fuse_change_entry_timeout(entry, &outarg);
+-	else
++	} else {
+ 		fuse_invalidate_entry_cache(entry);
++	}
+ 
+ 	if (inode)
+ 		fuse_advise_use_readdirplus(dir);
+@@ -911,8 +1100,12 @@
+ 	}
+ 	kfree(forget);
+ 	fuse_dentry_set_epoch(entry, epoch);
+-	d_instantiate(entry, inode);
++	if (d_in_lookup(entry))
++		d_add(entry, inode);
++	else
++		d_instantiate(entry, inode);
+ 	fuse_change_entry_timeout(entry, &outentry);
++	geckon_name_added(dir);
+ 	fuse_dir_changed(dir);
+ 	err = generic_file_open(inode, file);
+ 	if (!err) {
+@@ -923,7 +1116,9 @@
+ 		fi = get_fuse_inode(inode);
+ 		fuse_sync_release(fi, ff, flags);
+ 	} else {
+-		if (fm->fc->atomic_o_trunc && trunc)
++		if (fm->fc->geckon_changes && trunc)
++			geckon_drop(inode);
++		else if (fm->fc->atomic_o_trunc && trunc)
+ 			truncate_pagecache(inode, 0);
+ 		else if (!(ff->open_flags & FOPEN_KEEP_CACHE))
+ 			invalidate_inode_pages2(inode->i_mapping);
+@@ -952,7 +1147,23 @@
+ 		return -EIO;
+ 
+ 	if (d_in_lookup(entry)) {
+-		struct dentry *res = fuse_lookup(dir, entry, 0);
++		struct dentry *res;
++
++		/*
++		 * geckon: The file is most likely new, so create it without
++		 * asking whether it exists.
++		 */
++		if ((flags & O_CREAT) && fc->geckon_changes && !fc->no_create) {
++			file->f_mode |= FMODE_CREATED;
++			err = fuse_create_open(idmap, dir, entry, file,
++					       flags | O_EXCL, mode,
++					       FUSE_CREATE);
++			if (err != -EEXIST || (flags & O_EXCL))
++				return err;
++			file->f_mode &= ~FMODE_CREATED;
++		}
++
++		res = fuse_lookup(dir, entry, 0);
+ 		if (res || d_really_is_positive(entry))
+ 			return finish_no_open(file, res);
+ 	}
+@@ -1047,6 +1258,7 @@
+ 	} else {
+ 		fuse_change_entry_timeout(entry, &outarg);
+ 	}
++	geckon_name_added(dir);
+ 	fuse_dir_changed(dir);
+ 	return d;
+ 
+@@ -1189,6 +1401,35 @@
+ 	fuse_update_ctime_in_cache(inode);
+ }
+ 
++/* geckon: on the Mac other spellings of the name (README, readme) were it too. */
++static void geckon_expire_aliases(struct inode *inode)
++{
++	struct dentry *alias;
++
++	if (!get_fuse_conn(inode)->geckon_changes)
++		return;
++	spin_lock(&inode->i_lock);
++	for_each_alias(alias, inode)
++		__fuse_dentry_settime(alias, 0);
++	spin_unlock(&inode->i_lock);
++}
++
++/*
++ * geckon: A renamed file needs no lookup if somebody watches its new directory.
++ * @change is the counter of that directory before the request.
++ */
++static void geckon_keep_entry(struct dentry *entry, struct inode *dir, u32 change)
++{
++	struct inode *inode = d_inode(entry);
++
++	if (!get_fuse_conn(dir)->geckon_changes ||
++	    !test_bit(FUSE_I_WATCHED, &get_fuse_inode(dir)->state) ||
++	    (!S_ISDIR(inode->i_mode) && inode->i_nlink != 1))
++		return;
++	((struct fuse_dentry *) entry->d_fsdata)->geckon_change = change;
++	fuse_dentry_settime(entry, fuse_time_to_jiffies(GECKON_LONG, 0));
++}
++
+ static void fuse_entry_unlinked(struct dentry *entry)
+ {
+ 	struct inode *inode = d_inode(entry);
+@@ -1209,6 +1450,7 @@
+ 		drop_nlink(inode);
+ 	spin_unlock(&fi->lock);
+ 	fuse_invalidate_entry_cache(entry);
++	geckon_expire_aliases(inode);
+ 	fuse_update_ctime(inode);
+ }
+ 
+@@ -1216,6 +1458,7 @@
+ {
+ 	int err;
+ 	struct fuse_mount *fm = get_fuse_mount(dir);
++	u64 closed = get_fuse_inode(d_inode(entry))->geckon_closed;
+ 	FUSE_ARGS(args);
+ 
+ 	if (fuse_is_bad(dir))
+@@ -1223,10 +1466,16 @@
+ 
+ 	args.opcode = FUSE_UNLINK;
+ 	args.nodeid = get_node_id(dir);
++	args.busy = geckon_busy(d_inode(entry));
+ 	args.in_numargs = 2;
+ 	fuse_set_zero_arg0(&args);
+ 	args.in_args[1].size = entry->d_name.len + 1;
+ 	args.in_args[1].value = entry->d_name.name;
++	/* geckon: the Mac removes an open file slowly, so close it on the way */
++	if (closed) {
++		args.in_args[args.in_numargs].size = sizeof(closed);
++		args.in_args[args.in_numargs++].value = &closed;
++	}
+ 	err = fuse_simple_request(fm, &args);
+ 	if (!err) {
+ 		fuse_dir_changed(dir);
+@@ -1268,10 +1517,14 @@
+ 	struct fuse_rename2_in inarg;
+ 	struct fuse_mount *fm = get_fuse_mount(olddir);
+ 	FUSE_ARGS(args);
++	u32 change;
+ 
++	change = geckon_counter(newdir);
+ 	memset(&inarg, 0, argsize);
+ 	inarg.newdir = get_node_id(newdir);
+ 	inarg.flags = flags;
++	args.busy = !(flags & RENAME_EXCHANGE) && d_really_is_positive(newent) &&
++		    geckon_busy(d_inode(newent));
+ 	args.opcode = opcode;
+ 	args.nodeid = get_node_id(olddir);
+ 	args.in_numargs = 3;
+@@ -1285,10 +1538,16 @@
+ 	if (!err) {
+ 		/* ctime changes */
+ 		fuse_update_ctime(d_inode(oldent));
++		geckon_expire_aliases(d_inode(oldent));
++		if (!flags)
++			geckon_keep_entry(oldent, newdir, change);
+ 
+ 		if (flags & RENAME_EXCHANGE)
+ 			fuse_update_ctime(d_inode(newent));
+ 
++		geckon_name_added(newdir);
++		if (flags & RENAME_EXCHANGE)
++			geckon_name_added(olddir);
+ 		fuse_dir_changed(olddir);
+ 		if (olddir != newdir)
+ 			fuse_dir_changed(newdir);
+@@ -1315,11 +1574,19 @@
+ 			struct dentry *newent, unsigned int flags)
+ {
+ 	struct fuse_conn *fc = get_fuse_conn(olddir);
++	struct inode *inode = d_inode(oldent);
++	u64 twin = ((struct fuse_dentry *) newent->d_fsdata)->geckon_twin;
+ 	int err;
+ 
+ 	if (fuse_is_bad(olddir))
+ 		return -EIO;
+ 
++	/* Not a new spelling of the old name, so the target must be visible */
++	if (twin && d_really_is_negative(newent) &&
++	    (twin != get_node_id(inode) || olddir != newdir ||
++	     !geckon_one_name(inode, oldent, newent)))
++		return -ESTALE;
++
+ 	if (flags & ~(RENAME_NOREPLACE | RENAME_EXCHANGE | RENAME_WHITEOUT))
+ 		return -EINVAL;
+ 
+@@ -1546,9 +1813,9 @@
+ {
+ 	struct fuse_inode *fi = get_fuse_inode(inode);
+ 	struct fuse_conn *fc = get_fuse_conn(inode);
+-	int err = 0;
++	int err = 0, tries = 0;
+ 	bool sync;
+-	u32 inval_mask = READ_ONCE(fi->inval_mask);
++	u32 inval_mask = smp_load_acquire(&fi->inval_mask);
+ 	u32 cache_mask = fuse_get_cache_mask(inode);
+ 
+ 
+@@ -1567,7 +1834,7 @@
+ 	else if (request_mask & inval_mask & ~cache_mask)
+ 		sync = true;
+ 	else
+-		sync = time_before64(fi->i_time, get_jiffies_64());
++		sync = geckon_attr_expired(inode);
+ 
+ 	if (sync) {
+ 		forget_all_cached_acls(inode);
+@@ -1582,7 +1849,17 @@
+ 		} else {
+ 			err = fuse_do_getattr(idmap, inode, stat, file);
+ 		}
+-	} else if (stat) {
++		/* geckon: ignored if an older answer to somebody else came first */
++		if (!err && geckon_changed(fc, fi->nodeid, fi->geckon_change) && tries++ < 3)
++			goto retry;
++		/* geckon: deleted, but still open here */
++		if ((err == -ENOENT || err == -ESTALE) &&
++		    (geckon_busy(inode) || IS_DEADDIR(inode))) {
++			err = 0;
++			sync = false;
++		}
++	}
++	if (!sync && stat) {
+ 		generic_fillattr(idmap, request_mask, inode, stat);
+ 		stat->mode = fi->orig_i_mode;
+ 		stat->ino = fi->orig_ino;
+@@ -1766,6 +2043,70 @@
+  * access request is sent.  Execute permission is still checked
+  * locally based on file mode.
+  */
++/*
++ * geckon: a file that came from the Mac belongs to whoever asks, so that any
++ * user of a container can work with it.
++ */
++static int geckon_permission(struct mnt_idmap *idmap, struct inode *inode,
++			    int mask)
++{
++	if (test_bit(FUSE_I_ANY_OWNER, &get_fuse_inode(inode)->state) &&
++	    !(mask & (MAY_READ | MAY_WRITE | MAY_EXEC) & ~(inode->i_mode >> 6)))
++		return 0;
++	return generic_permission(idmap, inode, mask);
++}
++
++/* The owner may change anything, and giving a file to oneself changes nothing. */
++static void geckon_setattr(struct iattr *attr)
++{
++	if ((attr->ia_valid & ATTR_UID) &&
++	    uid_eq(vfsuid_into_kuid(attr->ia_vfsuid), current_fsuid()))
++		attr->ia_valid &= ~ATTR_UID;
++	if ((attr->ia_valid & ATTR_GID) &&
++	    gid_eq(vfsgid_into_kgid(attr->ia_vfsgid), current_fsgid()))
++		attr->ia_valid &= ~ATTR_GID;
++	if (!(attr->ia_valid & (ATTR_UID | ATTR_GID)))
++		attr->ia_valid |= ATTR_FORCE;
++}
++
++/*
++ * geckon: A program is about to watch this file or directory with inotify, which
++ * never asks the file system.  But it checks that the file may be read, and that
++ * is where the host learns whose changes programs are waiting for.  The program
++ * goes on only after the host has looked at the file: otherwise a change made
++ * right away would seem an old one, and nobody would hear about it.  Changes made
++ * before that are in the answer.
++ */
++static void geckon_heed(struct inode *inode)
++{
++	struct fuse_mount *fm = get_fuse_mount(inode);
++	struct fuse_getattr_in inarg = { .getattr_flags = GECKON_GETATTR_HEED };
++	struct fuse_attr_out outarg = {};
++	int call = syscall_get_nr(current, current_pt_regs());
++	u64 attr_version;
++	FUSE_ARGS(args);
++
++	if (call != __NR_inotify_add_watch && call != __NR_fanotify_mark)
++		return;
++	if (!fm->fc->geckon_changes || current->flags & PF_KTHREAD)
++		return;
++
++	attr_version = fuse_get_attr_version(fm->fc);
++	args.opcode = FUSE_GETATTR;
++	args.nodeid = get_node_id(inode);
++	args.in_numargs = 1;
++	args.in_args[0].size = sizeof(inarg);
++	args.in_args[0].value = &inarg;
++	args.out_numargs = 1;
++	args.out_args[0].size = sizeof(outarg);
++	args.out_args[0].value = &outarg;
++	if (!fuse_simple_request(fm, &args) &&
++	    !fuse_invalid_attr(&outarg.attr) &&
++	    !inode_wrong_type(inode, outarg.attr.mode))
++		fuse_change_attributes(inode, &outarg.attr, NULL,
++				       ATTR_TIMEOUT(&outarg), attr_version);
++}
++
+ static int fuse_permission(struct mnt_idmap *idmap,
+ 			   struct inode *inode, int mask)
+ {
+@@ -1787,8 +2128,8 @@
+ 		struct fuse_inode *fi = get_fuse_inode(inode);
+ 		u32 perm_mask = STATX_MODE | STATX_UID | STATX_GID;
+ 
+-		if (perm_mask & READ_ONCE(fi->inval_mask) ||
+-		    time_before64(fi->i_time, get_jiffies_64())) {
++		if (perm_mask & smp_load_acquire(&fi->inval_mask) ||
++		    geckon_attr_expired(inode)) {
+ 			refreshed = true;
+ 
+ 			err = fuse_perm_getattr(inode, mask);
+@@ -1798,7 +2139,7 @@
+ 	}
+ 
+ 	if (fc->default_permissions) {
+-		err = generic_permission(idmap, inode, mask);
++		err = geckon_permission(idmap, inode, mask);
+ 
+ 		/* If permission is denied, try to refresh file
+ 		   attributes.  This is also needed, because the root
+@@ -1806,8 +2147,7 @@
+ 		if (err == -EACCES && !refreshed) {
+ 			err = fuse_perm_getattr(inode, mask);
+ 			if (!err)
+-				err = generic_permission(idmap,
+-							 inode, mask);
++				err = geckon_permission(idmap, inode, mask);
+ 		}
+ 
+ 		/* Note: the opposite of the above test does not
+@@ -1826,6 +2166,8 @@
+ 				return -EACCES;
+ 		}
+ 	}
++	if (!err && mask == MAY_READ)
++		geckon_heed(inode);
+ 	return err;
+ }
+ 
+@@ -2146,6 +2488,26 @@
+  * vmtruncate() doesn't allow for this case, so do the rlimit checking
+  * and the actual truncation by hand.
+  */
++/* geckon: the host has changed the mode, and with it the ctime */
++static void geckon_change_mode(struct inode *inode, umode_t mode)
++{
++	struct fuse_conn *fc = get_fuse_conn(inode);
++	struct fuse_inode *fi = get_fuse_inode(inode);
++
++	spin_lock(&fi->lock);
++	fi->attr_version = atomic64_inc_return(&fc->attr_version);
++	mode = (inode->i_mode & S_IFMT) | (mode & 07777);
++	fi->orig_i_mode = mode;
++	/* The same bits as in fuse_change_attributes_common() */
++	if (!fc->default_permissions)
++		mode &= ~S_ISVTX;
++	if (test_bit(FUSE_I_ANY_OWNER, &fi->state))
++		mode &= ~(S_ISUID | S_ISGID | S_ISVTX);
++	inode->i_mode = mode;
++	spin_unlock(&fi->lock);
++	fuse_update_ctime(inode);
++}
++
+ int fuse_do_setattr(struct mnt_idmap *idmap, struct dentry *dentry,
+ 		    struct iattr *attr, struct file *file)
+ {
+@@ -2160,6 +2522,7 @@
+ 	bool is_truncate = false;
+ 	bool is_wb = fc->writeback_cache && S_ISREG(inode->i_mode);
+ 	loff_t oldsize;
++	u32 seal;
+ 	int err;
+ 	bool trust_local_cmtime = is_wb;
+ 	bool fault_blocked = false;
+@@ -2247,6 +2610,10 @@
+ 			inarg.valid |= FATTR_KILL_SUIDGID;
+ 	}
+ 
++	if (fc->geckon_changes && (inarg.valid & ~FATTR_FH) == FATTR_MODE &&
++	    test_bit(FUSE_I_NO_CAPS, &fi->state) && !geckon_attr_expired(inode))
++		inarg.valid |= GECKON_SETATTR_KNOWN;
++
+ 	attr_version = fuse_get_attr_version(fm->fc);
+ 	fuse_setattr_fill(fc, &args, inode, &inarg, &outarg);
+ 	err = fuse_simple_request(fm, &args);
+@@ -2256,6 +2623,11 @@
+ 		goto error;
+ 	}
+ 
++	if (inarg.valid & GECKON_SETATTR_KNOWN && outarg.dummy == GECKON_MODE_ONLY) {
++		geckon_change_mode(inode, attr->ia_mode);
++		goto out;
++	}
++
+ 	if (fuse_invalid_attr(&outarg.attr) ||
+ 	    inode_wrong_type(inode, outarg.attr.mode)) {
+ 		fuse_make_bad(inode);
+@@ -2263,6 +2635,7 @@
+ 		goto error;
+ 	}
+ 
++	seal = geckon_take_seal(fc, &outarg.attr);
+ 	spin_lock(&fi->lock);
+ 	/* the kernel maintains i_mtime locally */
+ 	if (trust_local_cmtime) {
+@@ -2288,6 +2661,7 @@
+ 	/* see the comment in fuse_change_attributes() */
+ 	if (!is_wb || is_truncate)
+ 		i_size_write(inode, outarg.attr.size);
++	smp_store_release(&fi->geckon_change, outarg.attr.flags >> GECKON_CHANGE_SHIFT);
+ 
+ 	if (is_truncate) {
+ 		/* NOTE: this may release/reacquire fi->lock */
+@@ -2307,6 +2681,8 @@
+ 		truncate_pagecache(inode, outarg.attr.size);
+ 		invalidate_inode_pages2(mapping);
+ 	}
++	if (fc->geckon_changes && is_truncate && !outarg.attr.size)
++		geckon_emptied(inode, seal);
+ 
+ 	clear_bit(FUSE_I_SIZE_UNSTABLE, &fi->state);
+ out:
+@@ -2356,21 +2732,29 @@
+ 			 * ia_mode calculation may have used stale i_mode.
+ 			 * Refresh and recalculate.
+ 			 */
+-			ret = fuse_do_getattr(idmap, inode, NULL, file);
++			ret = !fc->geckon_changes || geckon_attr_expired(inode) ||
++			      smp_load_acquire(&get_fuse_inode(inode)->inval_mask) & STATX_MODE ?
++				fuse_do_getattr(idmap, inode, NULL, file) : 0;
+ 			if (ret)
+ 				return ret;
+ 
+-			attr->ia_mode = inode->i_mode;
+-			if (inode->i_mode & S_ISUID) {
++			attr->ia_mode = get_fuse_inode(inode)->orig_i_mode;
++			if (attr->ia_mode & S_ISUID) {
+ 				attr->ia_valid |= ATTR_MODE;
+ 				attr->ia_mode &= ~S_ISUID;
+ 			}
+-			if ((inode->i_mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP)) {
++			if ((attr->ia_mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP)) {
+ 				attr->ia_valid |= ATTR_MODE;
+ 				attr->ia_mode &= ~S_ISGID;
+ 			}
+ 		}
+ 	}
++	if (test_bit(FUSE_I_ANY_OWNER, &get_fuse_inode(inode)->state)) {
++		geckon_setattr(attr);
++		if (!(attr->ia_valid & (ATTR_MODE | ATTR_UID | ATTR_GID |
++					ATTR_SIZE | ATTR_ATIME | ATTR_MTIME)))
++			return 0;
++	}
+ 	if (!attr->ia_valid)
+ 		return 0;
+ 
+@@ -2396,6 +2780,7 @@
+ {
+ 	struct inode *inode = d_inode(path->dentry);
+ 	struct fuse_conn *fc = get_fuse_conn(inode);
++	int err;
+ 
+ 	if (fuse_is_bad(inode))
+ 		return -EIO;
+@@ -2413,7 +2798,12 @@
+ 		return -EACCES;
+ 	}
+ 
+-	return fuse_update_get_attr(idmap, inode, NULL, stat, request_mask, flags);
++	err = fuse_update_get_attr(idmap, inode, NULL, stat, request_mask, flags);
++	if (!err && test_bit(FUSE_I_ANY_OWNER, &get_fuse_inode(inode)->state)) {
++		stat->uid = current_fsuid();
++		stat->gid = current_fsgid();
++	}
++	return err;
+ }
+ 
+ static const struct inode_operations fuse_dir_inode_operations = {
+@@ -2474,12 +2864,27 @@
+ 	inode->i_op = &fuse_common_inode_operations;
+ }
+ 
++/*
++ * geckon: The list of a folder is remembered together with its files, see
++ * geckon_shrink_count().  Without it, all of them would be asked for again.
++ */
++static bool geckon_release_list(struct folio *folio, gfp_t gfp)
++{
++	return !(current->flags & PF_MEMALLOC) || !READ_ONCE(geckon_remember);
++}
++
++static const struct address_space_operations geckon_dir_aops = {
++	.release_folio	= geckon_release_list,
++};
++
+ void fuse_init_dir(struct inode *inode)
+ {
+ 	struct fuse_inode *fi = get_fuse_inode(inode);
+ 
+ 	inode->i_op = &fuse_dir_inode_operations;
+ 	inode->i_fop = &fuse_dir_operations;
++	inode->i_data.a_ops = &geckon_dir_aops;
++	mapping_set_release_always(&inode->i_data);
+ 
+ 	spin_lock_init(&fi->rdc.lock);
+ 	fi->rdc.cached = false;
+--- a/fs/fuse/file.c
++++ b/fs/fuse/file.c
+@@ -98,6 +98,31 @@
+ 	kfree(ra);
+ }
+ 
++/*
++ * geckon: nobody needs the result of closing a file, so tell the host about it
++ * without waiting, together with the next FORGETs.
++ */
++static bool geckon_release(struct fuse_file *ff, struct fuse_release_args *ra,
++			  bool sync)
++{
++	struct fuse_conn *fc = ff->fm->fc;
++	struct fuse_forget_link *link;
++
++	if (!fc->geckon_changes)
++		return false;
++	if (ff->fh == GECKON_NO_FH)
++		return true;
++	if (!sync || ra->inarg.release_flags || ff->geckon_crowd)
++		return false;
++	link = fuse_alloc_forget();
++	if (!link)
++		return false;
++	if (ra->inode)
++		WRITE_ONCE(get_fuse_inode(ra->inode)->geckon_closed, ff->fh);
++	fuse_chan_queue_forget(fc->chan, link, ff->nodeid, GECKON_RELEASE | ff->fh);
++	return true;
++}
++
+ static void fuse_file_put(struct fuse_file *ff, bool sync)
+ {
+ 	if (refcount_dec_and_test(&ff->count)) {
+@@ -111,6 +136,8 @@
+ 			/* Do nothing when server does not implement 'opendir' */
+ 		} else if (args->opcode == FUSE_RELEASE && ff->fm->fc->no_open) {
+ 			fuse_release_end(args, 0);
++		} else if (geckon_release(ff, ra, sync)) {
++			fuse_release_end(args, 0);
+ 		} else if (sync) {
+ 			fuse_simple_request(ff->fm, args);
+ 			fuse_release_end(args, 0);
+@@ -186,8 +213,93 @@
+ 	return ff;
+ }
+ 
+-int fuse_do_open(struct fuse_mount *fm, u64 nodeid, struct file *file,
+-		 bool isdir)
++/*
++ * geckon: The page cache of a file is good for as long as neither its ctime nor
++ * its change counter moves, no matter how often the file is opened meanwhile.
++ */
++static bool geckon_unchanged(struct inode *inode, u32 change)
++{
++	struct fuse_inode *fi = get_fuse_inode(inode);
++	struct timespec64 ctime = inode_get_ctime(inode);
++	bool same;
++
++	spin_lock(&fi->lock);
++	same = test_bit(FUSE_I_OPENED, &fi->state) &&
++	       fi->geckon_opened == change &&
++	       timespec64_equal(&fi->geckon_ctime, &ctime);
++	spin_unlock(&fi->lock);
++	return same;
++}
++
++/* The same is true if nobody has changed the file but us. */
++static bool geckon_sealed(struct inode *inode)
++{
++	return test_bit(FUSE_I_SEALED, &get_fuse_inode(inode)->state) &&
++	       !geckon_attr_expired(inode);
++}
++
++/*
++ * Whether the whole file is cached and has not changed on the Mac, so that it
++ * can be opened without the host.
++ */
++static bool geckon_cached(struct inode *inode, unsigned int flags)
++{
++	struct fuse_inode *fi = get_fuse_inode(inode);
++	u32 change = geckon_counter(inode);
++
++	if (!S_ISREG(inode->i_mode) ||
++	    (flags & (O_ACCMODE | O_TRUNC | O_DIRECT)) != O_RDONLY ||
++	    inode->i_mapping->nrpages <
++			DIV_ROUND_UP_ULL(i_size_read(inode), PAGE_SIZE))
++		return false;
++	/* Without a seal our own write looks like somebody else's */
++	if (!READ_ONCE(fi->geckon_seal) &&
++	    (!test_bit(FUSE_I_OPENED, &fi->state) ||
++	     smp_load_acquire(&fi->inval_mask) & FUSE_STATX_MODSIZE))
++		return false;
++
++	/* Asking for the attributes is cheaper than opening */
++	if (!test_bit(FUSE_I_WATCHED, &fi->state))
++		fuse_invalidate_attr_mask(inode, STATX_CTIME);
++	if (fuse_update_attributes(inode, NULL, FUSE_STATX_MODSIZE))
++		return false;
++	return (geckon_sealed(inode) || geckon_unchanged(inode, change)) &&
++	       inode->i_mapping->nrpages >=
++			DIV_ROUND_UP_ULL(i_size_read(inode), PAGE_SIZE);
++}
++
++/* Drops the page cache unless it still matches the file that was opened. */
++static void geckon_opened(struct inode *inode, struct file *file)
++{
++	struct fuse_inode *fi = get_fuse_inode(inode);
++	struct fuse_file *ff = file->private_data;
++	u32 change = geckon_counter(inode);
++	bool sealed;
++
++	if (ff->fh == GECKON_NO_FH)
++		return;
++	/* read() would do it too, but mmap() would not */
++	if (fuse_update_attributes(inode, file, FUSE_STATX_MODSIZE)) {
++		clear_bit(FUSE_I_OPENED, &fi->state);
++		geckon_drop(inode);
++		return;
++	}
++	if (ff->open_flags & FOPEN_KEEP_CACHE && geckon_unchanged(inode, change))
++		return;
++
++	sealed = ff->open_flags & FOPEN_KEEP_CACHE && geckon_sealed(inode);
++	spin_lock(&fi->lock);
++	fi->geckon_opened = change;
++	fi->geckon_ctime = inode_get_ctime(inode);
++	assign_bit(FUSE_I_OPENED, &fi->state, sealed);
++	spin_unlock(&fi->lock);
++	/* Pages read from now on are at least as new as the ctime above */
++	if (!sealed && !(geckon_drop(inode) & 1))
++		set_bit(FUSE_I_OPENED, &fi->state);
++}
++
++static int geckon_do_open(struct fuse_mount *fm, u64 nodeid, struct file *file,
++			 bool isdir)
+ {
+ 	struct fuse_file *ff = fuse_file_open(fm, nodeid, file->f_flags, isdir);
+ 
+@@ -196,6 +308,25 @@
+ 
+ 	return PTR_ERR_OR_ZERO(ff);
+ }
++
++int fuse_do_open(struct fuse_mount *fm, u64 nodeid, struct file *file,
++		 bool isdir)
++{
++	if (fm->fc->geckon_changes && !isdir &&
++	    geckon_cached(file_inode(file), file->f_flags)) {
++		struct fuse_file *ff = fuse_file_alloc(fm, true);
++
++		if (!ff)
++			return -ENOMEM;
++		ff->fh = GECKON_NO_FH;
++		ff->nodeid = nodeid;
++		ff->open_flags = FOPEN_KEEP_CACHE | FOPEN_NOFLUSH;
++		file->private_data = ff;
++		return 0;
++	}
++
++	return geckon_do_open(fm, nodeid, file, isdir);
++}
+ EXPORT_SYMBOL_GPL(fuse_do_open);
+ 
+ static void fuse_link_write_file(struct file *file)
+@@ -291,8 +422,12 @@
+ 	if (is_wb_truncate || dax_truncate)
+ 		fuse_release_nowrite(inode);
+ 	if (!err) {
+-		if (is_truncate)
++		if (is_truncate && fc->geckon_changes)
++			geckon_emptied(inode, ff->args->open_outarg.backing_id);
++		else if (is_truncate)
+ 			truncate_pagecache(inode, 0);
++		else if (fc->geckon_changes)
++			geckon_opened(inode, file);
+ 		else if (!(ff->open_flags & FOPEN_KEEP_CACHE))
+ 			invalidate_inode_pages2(inode->i_mapping);
+ 	}
+@@ -394,6 +529,21 @@
+ 			  (fl_owner_t) file, isdir);
+ }
+ 
++/*
++ * geckon: The file may be removed soon, and the host must close it before that.
++ * If others wait for the directory, do not make them wait for closing, too.
++ */
++static void geckon_look_around(struct file *file)
++{
++	struct fuse_file *ff = file->private_data;
++	struct inode *dir;
++
++	rcu_read_lock();
++	dir = d_inode_rcu(READ_ONCE(file->f_path.dentry->d_parent));
++	ff->geckon_crowd = dir && inode_is_locked(dir);
++	rcu_read_unlock();
++}
++
+ static int fuse_release(struct inode *inode, struct file *file)
+ {
+ 	struct fuse_conn *fc = get_fuse_conn(inode);
+@@ -405,6 +555,8 @@
+ 	if (fc->writeback_cache)
+ 		write_inode_now(inode, 1);
+ 
++	if (fc->geckon_changes && (file->f_mode & FMODE_WRITE))
++		geckon_look_around(file);
+ 	fuse_release_common(file, false);
+ 
+ 	/* return value is ignored by VFS */
+@@ -643,12 +795,11 @@
+ static void fuse_aio_invalidate_worker(struct work_struct *work)
+ {
+ 	struct fuse_io_priv *io = container_of(work, struct fuse_io_priv, work);
+-	struct address_space *mapping = io->iocb->ki_filp->f_mapping;
+ 	ssize_t res = fuse_get_res_by_io(io);
+ 	pgoff_t start = io->offset >> PAGE_SHIFT;
+-	pgoff_t end = (io->offset + res - 1) >> PAGE_SHIFT;
++	pgoff_t end = (io->offset + io->size - 1) >> PAGE_SHIFT;
+ 
+-	invalidate_inode_pages2_range(mapping, start, end);
++	geckon_drop_range(file_inode(io->iocb->ki_filp), start, end);
+ 	io->iocb->ki_complete(io->iocb, res);
+ 	kref_put(&io->refcnt, fuse_io_release);
+ }
+@@ -689,16 +840,19 @@
+ 		struct address_space *mapping = io->iocb->ki_filp->f_mapping;
+ 		ssize_t res = fuse_get_res_by_io(io);
+ 
+-		if (res >= 0 && io->write) {
++		/* geckon: If a part has failed, the others may be on the host */
++		if (io->write) {
+ 			struct fuse_conn *fc = get_fuse_conn(inode);
+ 			struct fuse_inode *fi = get_fuse_inode(inode);
+ 
+ 			spin_lock(&fi->lock);
+ 			fi->attr_version = atomic64_inc_return(&fc->attr_version);
+ 			spin_unlock(&fi->lock);
++			/* geckon: What was asked after the submission may be of before the write */
++			fuse_invalidate_attr_mask(inode, FUSE_STATX_MODSIZE);
+ 		}
+ 
+-		if (io->write && res > 0 && mapping->nrpages) {
++		if (io->write && io->size && mapping->nrpages) {
+ 			/*
+ 			 * As in generic_file_direct_write(), invalidate after the
+ 			 * write, to invalidate read-ahead cache that may have competed
+@@ -1097,7 +1251,8 @@
+ 
+ 	fuse_read_args_fill(ia, file, pos, count, FUSE_READ);
+ 	ia->read.attr_ver = fuse_get_attr_version(fm->fc);
+-	if (async) {
++	/* geckon: the host answers a small read sooner than a worker wakes up */
++	if (async && !(fm->fc->geckon_changes && count <= GECKON_SYNC_READ)) {
+ 		ia->ff = fuse_file_get(ff);
+ 		ap->args.end = fuse_readpages_end;
+ 		err = fuse_simple_background(fm, &ap->args, GFP_KERNEL);
+@@ -1133,10 +1288,55 @@
+ 				    fc->async_read);
+ }
+ 
++/*
++ * geckon: Makes the host open a file that was opened from the cache.  Until then
++ * nothing keeps its contents if it gets deleted on the Mac, which is fine for
++ * programs that read a file at once.
++ */
++static int geckon_ensure_open(struct file *file)
++{
++	struct fuse_file *ff = file->private_data;
++	struct fuse_forget_link *link;
++	struct fuse_open_out outarg;
++	int err;
++
++	if (READ_ONCE(ff->fh) != GECKON_NO_FH)
++		return 0;
++	err = fuse_send_open(ff->fm, ff->nodeid, file->f_flags, FUSE_OPEN, &outarg);
++	if (err || cmpxchg64(&ff->fh, GECKON_NO_FH, outarg.fh) == GECKON_NO_FH)
++		return err;
++	/* Somebody was faster */
++	link = fuse_alloc_forget();
++	if (link)
++		fuse_chan_queue_forget(ff->fm->fc->chan, link, ff->nodeid,
++				       GECKON_RELEASE | outarg.fh);
++	return 0;
++}
++
++/*
++ * geckon: How much there is to read.  The size first, the folios after it: they are
++ * dropped before the size grows, so who has seen the new one gets no zeros from an
++ * old folio.  Who has not reads up to the old end, as if before the write.
++ */
++static size_t geckon_to_end(struct inode *inode, loff_t pos, size_t count)
++{
++	loff_t size = i_size_read(inode);
++
++	smp_rmb();
++	return pos < size ? min_t(loff_t, count, size - pos) : 0;
++}
++
+ static ssize_t fuse_cache_read_iter(struct kiocb *iocb, struct iov_iter *to)
+ {
+ 	struct inode *inode = iocb->ki_filp->f_mapping->host;
+ 	struct fuse_conn *fc = get_fuse_conn(inode);
++	size_t past;
++	ssize_t ret;
++
++	/* Deleted on the Mac: read what was cached when it was opened */
++	if (fc->geckon_changes && geckon_attr_expired(inode) &&
++	    geckon_ensure_open(iocb->ki_filp))
++		return generic_file_read_iter(iocb, to);
+ 
+ 	/*
+ 	 * In auto invalidate mode, always update attributes on read.
+@@ -1151,7 +1351,15 @@
+ 			return err;
+ 	}
+ 
+-	return generic_file_read_iter(iocb, to);
++	if (!fc->geckon_changes || iocb->ki_flags & IOCB_DIRECT)
++		return generic_file_read_iter(iocb, to);
++
++	past = iov_iter_count(to);
++	iov_iter_truncate(to, geckon_to_end(inode, iocb->ki_pos, past));
++	past -= iov_iter_count(to);
++	ret = generic_file_read_iter(iocb, to);
++	iov_iter_reexpand(to, iov_iter_count(to) + past);
++	return ret;
+ }
+ 
+ static void fuse_write_args_fill(struct fuse_io_args *ia, struct fuse_file *ff,
+@@ -1181,6 +1389,9 @@
+ {
+ 	unsigned int flags = iocb->ki_filp->f_flags;
+ 
++	/* geckon: RWF_NOAPPEND, that is pwrite() in musl */
++	if (!(iocb->ki_flags & IOCB_APPEND))
++		flags &= ~O_APPEND;
+ 	if (iocb_is_dsync(iocb))
+ 		flags |= O_DSYNC;
+ 	if (iocb->ki_flags & IOCB_SYNC)
+@@ -1258,6 +1469,22 @@
+ 	if (!err && ia->write.out.size > count)
+ 		err = -EIO;
+ 
++	/*
++	 * geckon: The last folio may be larger than what has been written to it, and
++	 * whoever is waiting for it reads zeros past i_size, so let that grow first.
++	 * Folios that were read back too early have such zeros too.  The last one is
++	 * locked by us or up to date.
++	 */
++	if (!err && fm->fc->geckon_changes) {
++		loff_t end = pos + ia->write.out.size;
++
++		if (ia->write.folio_locked)
++			geckon_sent(inode, pos, min(end, folio_pos(ap->folios[ap->num_folios - 1])));
++		else
++			geckon_sent(inode, pos, end);
++		fuse_write_update_attr(inode, end, ia->write.out.size);
++	}
++
+ 	for (i = 0; i < ap->num_folios; i++) {
+ 		struct folio *folio = ap->folios[i];
+ 
+@@ -1292,7 +1519,8 @@
+ 		unsigned int folio_offset;
+ 
+  again:
+-		folio = __filemap_get_folio(mapping, index, FGP_WRITEBEGIN,
++		folio = __filemap_get_folio(mapping, index,
++					    FGP_WRITEBEGIN | fgf_set_order(num),
+ 					    mapping_gfp_mask(mapping));
+ 		if (IS_ERR(folio)) {
+ 			err = PTR_ERR(folio);
+@@ -1504,6 +1732,74 @@
+ 	.read_folio_range = fuse_iomap_read_folio_range,
+ };
+ 
++static unsigned int geckon_long = 128 * 1024;
++module_param_named(long_write, geckon_long, uint, 0644);
++MODULE_PARM_DESC(long_write, "Writes of so many bytes or more skip the cache, 0: none");
++
++/*
++ * geckon: A long write goes to the host straight from the memory of the program or,
++ * with sendfile(), from the file that is being copied.  The usual way first makes
++ * a copy for whoever reads the file next, and that takes as long as the write.
++ * Returns 0 if the usual way is better: the write does not begin with a page, the
++ * file is mapped or its pages are in the cache already.
++ */
++static ssize_t geckon_long_write(struct kiocb *iocb, struct iov_iter *from)
++{
++	struct address_space *mapping = iocb->ki_filp->f_mapping;
++	struct fuse_io_priv io = FUSE_IO_PRIV_SYNC(iocb);
++	struct inode *inode = mapping->host;
++	struct fuse_inode *fi = get_fuse_inode(inode);
++	loff_t pos = iocb->ki_pos, old_size = i_size_read(inode);
++	size_t tail = offset_in_page(iov_iter_count(from));
++	size_t count = iov_iter_count(from) - tail;
++	ssize_t written;
++
++	if (!geckon_long || count < geckon_long || !PAGE_ALIGNED(pos) ||
++	    !get_fuse_conn(inode)->geckon_changes || mapping_mapped(mapping) ||
++	    filemap_range_has_page(mapping, pos, pos + count - 1))
++		return 0;
++
++	if (pos > old_size)
++		truncate_pagecache_range(inode, old_size, pos - 1);
++	if (pos + count > old_size)
++		set_bit(FUSE_I_SIZE_UNSTABLE, &fi->state);
++	iov_iter_truncate(from, count);
++	written = fuse_direct_io(&io, from, &iocb->ki_pos, FUSE_DIO_WRITE);
++	iov_iter_reexpand(from, iov_iter_count(from) + tail);
++	/*
++	 * Somebody may have read it meanwhile.  Such pages go before i_size grows: the
++	 * one with the old end of the file has zeros past it.
++	 */
++	if (written > 0 && mapping->nrpages)
++		invalidate_inode_pages2_range(mapping, pos >> PAGE_SHIFT,
++					      (pos + written - 1) >> PAGE_SHIFT);
++	fuse_write_update_attr(inode, iocb->ki_pos, written);
++	clear_bit(FUSE_I_SIZE_UNSTABLE, &fi->state);
++	return written;
++}
++
++static void geckon_write_begin(struct fuse_inode *fi)
++{
++	spin_lock(&fi->lock);
++	fi->geckon_writes++;
++	fi->geckon_began = fi->geckon_drops;
++	spin_unlock(&fi->lock);
++}
++
++/* geckon: If the host has not taken everything, the cache has what is not in the file */
++static void geckon_write_end(struct inode *inode, loff_t start, loff_t end, bool whole)
++{
++	struct fuse_inode *fi = get_fuse_inode(inode);
++
++	if (whole)
++		geckon_sent(inode, start, end);
++	else
++		geckon_drop_range(inode, start >> PAGE_SHIFT, (end - 1) >> PAGE_SHIFT);
++	spin_lock(&fi->lock);
++	fi->geckon_writes++;
++	spin_unlock(&fi->lock);
++}
++
+ static ssize_t fuse_cache_write_iter(struct kiocb *iocb, struct iov_iter *from)
+ {
+ 	struct file *file = iocb->ki_filp;
+@@ -1513,7 +1809,9 @@
+ 	struct inode *inode = mapping->host;
+ 	ssize_t err, count;
+ 	struct fuse_conn *fc = get_fuse_conn(inode);
++	struct fuse_inode *fi = get_fuse_inode(inode);
+ 	bool writeback = false;
++	loff_t start;
+ 
+ 	if (fc->writeback_cache) {
+ 		/* Update size (EOF optimization) and mode (SUID clearing) */
+@@ -1539,6 +1837,9 @@
+ 	if (err)
+ 		goto out;
+ 
++	/* geckon: one writer at a time, the inode is locked */
++	start = iocb->ki_pos;
++	geckon_write_begin(fi);
+ 	if (iocb->ki_flags & IOCB_DIRECT) {
+ 		written = generic_file_direct_write(iocb, from);
+ 		if (written < 0 || !iov_iter_count(from))
+@@ -1560,9 +1861,17 @@
+ 						    &fuse_iomap_write_ops,
+ 						    file);
+ 	} else {
+-		written = fuse_perform_write(iocb, from);
++		written = geckon_long_write(iocb, from);
++		if (written >= 0 && iov_iter_count(from)) {
++			err = fuse_perform_write(iocb, from);
++			if (err > 0)
++				written += err;
++		}
+ 	}
+ out:
++	if (fi->geckon_writes & 1)
++		geckon_write_end(inode, start, start + count,
++				written == count || written == -EIOCBQUEUED);
+ 	inode_unlock(inode);
+ 	if (written > 0)
+ 		written = generic_write_sync(iocb, written);
+@@ -1648,6 +1957,18 @@
+ 			unsigned int offset = start +
+ 				(folio_page_idx(folio, pages[i]) << PAGE_SHIFT);
+ 			unsigned int len = umin(ret, PAGE_SIZE - start);
++			unsigned int last = ap->num_folios - 1;
++
++			/* geckon: neighbours go in one piece, and one pin keeps it */
++			if (ap->num_folios && ap->folios[last] == folio &&
++			    ap->descs[last].offset + ap->descs[last].length == offset) {
++				ap->descs[last].length += len;
++				if (iov_iter_extract_will_pin(ii))
++					unpin_folio(folio);
++				start = 0;
++				ret -= len;
++				continue;
++			}
+ 
+ 			ap->descs[ap->num_folios].offset = offset;
+ 			ap->descs[ap->num_folios].length = len;
+@@ -1899,6 +2220,7 @@
+ 				unsigned int flags)
+ {
+ 	struct fuse_file *ff = in->private_data;
++	struct inode *inode = file_inode(in);
+ 
+ 	/* FOPEN_DIRECT_IO overrides FOPEN_PASSTHROUGH */
+ 
+@@ -1906,8 +2228,9 @@
+ 		return copy_splice_read(in, ppos, pipe, len, flags);
+ 	else if (fuse_file_passthrough(ff))
+ 		return fuse_passthrough_splice_read(in, ppos, pipe, len, flags);
+-	else
+-		return filemap_splice_read(in, ppos, pipe, len, flags);
++	if (get_fuse_conn(inode)->geckon_changes)
++		len = geckon_to_end(inode, *ppos, len);
++	return len ? filemap_splice_read(in, ppos, pipe, len, flags) : 0;
+ }
+ 
+ static ssize_t fuse_splice_write(struct pipe_inode_info *pipe, struct file *out,
+@@ -2043,9 +2366,12 @@
+ 	 * Do this only if writeback_cache is not enabled.  If writeback_cache
+ 	 * is enabled, we trust local ctime/mtime.
+ 	 */
+-	if (!fc->writeback_cache)
+-		fuse_invalidate_attr_mask(inode, FUSE_STATX_MODIFY);
+ 	spin_lock(&fi->lock);
++	if (!fc->writeback_cache) {
++		/* geckon: What was asked before may be on its way */
++		fi->attr_version = atomic64_inc_return(&fc->attr_version);
++		fuse_invalidate_attr_mask(inode, FUSE_STATX_MODIFY);
++	}
+ 	fi->writectr--;
+ 	fuse_writepage_finish(wpa);
+ 	spin_unlock(&fi->lock);
+@@ -2471,6 +2797,10 @@
+ 	if ((vma->vm_flags & VM_SHARED) && (vma->vm_flags & VM_MAYWRITE))
+ 		fuse_link_write_file(file);
+ 
++	/* If it fails, the file is gone from the Mac, but still cached */
++	if (fc->geckon_changes)
++		geckon_ensure_open(file);
++
+ 	file_accessed(file);
+ 	vma->vm_ops = &fuse_file_vm_ops;
+ 	return 0;
+@@ -2845,6 +3175,11 @@
+ 	kref_put(&io->refcnt, fuse_io_release);
+ 
+ 	if (iov_iter_rw(iter) == WRITE) {
++		/* geckon: As in geckon_long_write(), no zeros past the old end */
++		if (ret > 0 && pos > i_size && inode->i_mapping->nrpages)
++			invalidate_inode_pages2_range(inode->i_mapping,
++						      offset >> PAGE_SHIFT,
++						      (pos - 1) >> PAGE_SHIFT);
+ 		fuse_write_update_attr(inode, pos, ret);
+ 		/*
+ 		 * Rolling back a failed extending write needs the exclusive
+@@ -2964,7 +3299,8 @@
+ 	if (mode & (FALLOC_FL_PUNCH_HOLE | FALLOC_FL_ZERO_RANGE))
+ 		truncate_pagecache_range(inode, offset, offset + length - 1);
+ 
+-	fuse_invalidate_attr_mask(inode, FUSE_STATX_MODSIZE);
++	/* geckon: The size stays, but what was asked before may be on its way */
++	fuse_write_update_attr(inode, 0, 0);
+ 
+ out:
+ 	if (!(mode & FALLOC_FL_KEEP_SIZE))
+@@ -3170,6 +3506,11 @@
+ 
+ 	inode->i_fop = &fuse_file_operations;
+ 	inode->i_data.a_ops = &fuse_file_aops;
++	/* geckon: fewer pieces per request, no larger than a request */
++	if (fc->geckon_changes)
++		mapping_set_folio_order_range(&inode->i_data, 0,
++			ilog2(min3(fc->max_pages, fc->max_read >> PAGE_SHIFT,
++				   fc->max_write >> PAGE_SHIFT)));
+ 	if (fc->writeback_cache)
+ 		mapping_set_writeback_may_deadlock_on_reclaim(&inode->i_data);
+ 
+--- a/fs/fuse/fuse_i.h
++++ b/fs/fuse/fuse_i.h
+@@ -238,6 +238,48 @@
+ 	 * be modified, so preserve the blocksize specified by the server.
+ 	 */
+ 	u8 cached_i_blkbits;
++
++	/** @geckon_change: Value of the change counter the attributes match */
++	u32 geckon_change;
++
++	/** @geckon_messages: Value of GECKON_MESSAGES they match, if they need that */
++	u32 geckon_messages;
++
++	/** @geckon_names: Grows with every name that Linux adds to a directory */
++	u32 geckon_names;
++
++	/** @geckon_closed: File handle whose release may still be on its way */
++	u64 geckon_closed;
++
++	/** @geckon_opened: Same for the page cache, protected by fi->lock */
++	u32 geckon_opened;
++
++	/** @geckon_ctime: ctime the page cache matches, protected by fi->lock */
++	struct timespec64 geckon_ctime;
++
++	/**
++	 * @geckon_seal: How many times others had changed the file when its pages
++	 * were read, 0 if that is not known.  Protected by fi->lock
++	 */
++	u32 geckon_seal;
++
++	/**
++	 * @geckon_writes: Odd while a write fills the page cache, see geckon_drop().
++	 * Protected by fi->lock
++	 */
++	u32 geckon_writes;
++
++	/**
++	 * @geckon_drops: How many times it was dropped without the inode lock.
++	 * Protected by fi->lock
++	 */
++	u32 geckon_drops;
++
++	/** @geckon_dropping: How many tasks are at it now.  Protected by fi->lock */
++	u32 geckon_dropping;
++
++	/** @geckon_began: geckon_drops when the write under the inode lock began */
++	u32 geckon_began;
+ };
+ 
+ /** FUSE inode state bits */
+@@ -259,6 +301,18 @@
+ 	 * or the fuse server has an exclusive "lease" on distributed fs
+ 	 */
+ 	FUSE_I_EXCLUSIVE,
++	/* geckon: the file belongs to whoever asks, see geckon_permission() */
++	FUSE_I_ANY_OWNER,
++	/* geckon: the host reports every change made on the Mac */
++	FUSE_I_WATCHED,
++	/* geckon: geckon_ctime and geckon_opened tell whether the cache is valid */
++	FUSE_I_OPENED,
++	/* geckon: the file has no security.capability */
++	FUSE_I_NO_CAPS,
++	/* geckon: the attributes are good until the next message from the Mac */
++	FUSE_I_UNTIL_MESSAGE,
++	/* geckon: when they were read, nobody else had touched geckon_seal */
++	FUSE_I_SEALED,
+ };
+ 
+ struct fuse_conn;
+@@ -324,6 +378,9 @@
+ 
+ 	/** @flock: Has flock been performed on this file? */
+ 	bool flock:1;
++
++	/** @geckon_crowd: Others work in the directory, so release at once */
++	bool geckon_crowd:1;
+ };
+ 
+ struct fuse_release_args {
+@@ -417,6 +474,12 @@
+  * fuse_mount is destroyed.
+  */
+ struct fuse_conn {
++	/**
++	 * @geckon_changes: Counters shared with the host, which bumps the one
++	 * of an inode when its file changes on the Mac.  NULL on other hosts.
++	 */
++	u32 *geckon_changes;
++
+ 	/**
+ 	 * @lock: Lock protecting:
+ 	 * - polled_files
+@@ -826,11 +889,115 @@
+ 	return container_of(inode, struct fuse_inode, inode);
+ }
+ 
++/*
++ * geckon extensions of the protocol.  The host confirms them in the unused part
++ * of the FUSE_INIT reply.
++ */
++#define GECKON_MAGIC		0x786f626d
++/*
++ * Files share the counters.  With a page of them, a thousand files deleted on
++ * the Mac would make us ask about every other file again.
++ */
++#define GECKON_COUNTERS_ORDER	6
++#define GECKON_COUNTERS		((PAGE_SIZE << GECKON_COUNTERS_ORDER) / sizeof(u32) - 1)
++/* The last one of them: how many messages have come from the Mac */
++#define GECKON_MESSAGES		GECKON_COUNTERS
++/* fuse_attr.flags: the upper 24 bits hold the change counter */
++#define GECKON_ATTR_ANY_OWNER	(1 << 2)
++#define GECKON_ATTR_WATCHED	(1 << 3)
++#define GECKON_ATTR_NO_CAPS	(1 << 4)
++/* Then fuse_attr.rdev holds GECKON_MESSAGES as it was before the request */
++#define GECKON_ATTR_UNTIL_MESSAGE	(1 << 5)
++/*
++ * Then fuse_attr.blksize holds a number that changes whenever somebody but us
++ * changes the contents of the file, and the block size is GECKON_BLOCK.
++ * FUSE_OPEN with O_TRUNC returns the same number in fuse_open_out.backing_id.
++ */
++#define GECKON_ATTR_SEALED	(1 << 6)
++#define GECKON_BLOCK		4096
++#define GECKON_CHANGE_SHIFT	8
++/* For how long the host vouches for what it watches, in seconds */
++#define GECKON_LONG		60
++/* In fuse_setattr_in.valid: the attributes are known, so the mode is enough */
++#define GECKON_SETATTR_KNOWN	(1U << 31)
++/* In fuse_getattr_in.getattr_flags: a program is going to watch the file */
++#define GECKON_GETATTR_HEED	(1U << 31)
++/* In fuse_attr_out.dummy: only the mode has changed, there is nothing else */
++#define GECKON_MODE_ONLY		1
++/* File handle of a file opened from the cache: the host has not opened it */
++#define GECKON_NO_FH		(~0ULL)
++/* A FORGET with this bit in nlookup releases the file handle in other bits */
++#define GECKON_RELEASE		(1ULL << 63)
++/* Reads up to this size do not go through the background queue */
++#define GECKON_SYNC_READ		(128 * 1024)
++
++/* The counter must be read before asking the host, so the host does it. */
++static inline bool geckon_changed(struct fuse_conn *fc, u64 nodeid, u32 seen)
++{
++	return fc->geckon_changes &&
++	       ((READ_ONCE(fc->geckon_changes[nodeid % GECKON_COUNTERS]) ^ seen) &
++		(~0U >> GECKON_CHANGE_SHIFT));
++}
++
++/* Whether somebody has the file open, maybe without the host knowing */
++static inline bool geckon_busy(struct inode *inode)
++{
++	return get_fuse_conn(inode)->geckon_changes && S_ISREG(inode->i_mode) &&
++	       READ_ONCE(get_fuse_inode(inode)->iocachectr) > 0;
++}
++
++/*
++ * Whether the cached attributes are out of date.  They may be older than those on the Mac, but
++ * nothing here can tell: the host bumps the counters before it delivers any message that was
++ * sent after the change.
++ */
++static inline bool geckon_attr_expired(struct inode *inode)
++{
++	struct fuse_inode *fi = get_fuse_inode(inode);
++	struct fuse_conn *fc = get_fuse_conn(inode);
++
++	return time_before64(smp_load_acquire(&fi->i_time), get_jiffies_64()) ||
++	       geckon_changed(fc, fi->nodeid, smp_load_acquire(&fi->geckon_change)) ||
++	       (test_bit(FUSE_I_UNTIL_MESSAGE, &fi->state) &&
++		READ_ONCE(fc->geckon_changes[GECKON_MESSAGES]) != fi->geckon_messages);
++}
++
++/*
++ * geckon: Takes the number out of the attributes, 0 if there is none.  Our own
++ * writes move mtime too, and only this number tells them from the others.
++ */
++static inline u32 geckon_take_seal(struct fuse_conn *fc, struct fuse_attr *attr)
++{
++	u32 seal;
++
++	if (!fc->geckon_changes || !(attr->flags & GECKON_ATTR_SEALED))
++		return 0;
++	seal = attr->blksize;
++	attr->blksize = GECKON_BLOCK;
++	attr->flags &= ~GECKON_ATTR_SEALED;
++	return seal;
++}
++
++extern unsigned int geckon_remember;
++u32 geckon_drop(struct inode *inode);
++void geckon_drop_range(struct inode *inode, pgoff_t start, pgoff_t end);
++void geckon_sent(struct inode *inode, loff_t start, loff_t end);
++void geckon_emptied(struct inode *inode, u32 seal);
++
+ static inline u64 get_node_id(struct inode *inode)
+ {
+ 	return get_fuse_inode(inode)->nodeid;
+ }
+ 
++/* geckon: how many times the host has seen a change in the file or directory */
++static inline u32 geckon_counter(struct inode *inode)
++{
++	struct fuse_conn *fc = get_fuse_conn(inode);
++
++	return !fc->geckon_changes ? 0 :
++	       READ_ONCE(fc->geckon_changes[get_node_id(inode) % GECKON_COUNTERS]);
++}
++
+ static inline int invalid_nodeid(u64 nodeid)
+ {
+ 	return !nodeid || nodeid == FUSE_ROOT_ID;
+--- a/fs/fuse/inode.c
++++ b/fs/fuse/inode.c
+@@ -23,6 +23,7 @@
+ #include <linux/exportfs.h>
+ #include <linux/posix_acl.h>
+ #include <linux/pid_namespace.h>
++#include <linux/shrinker.h>
+ #include <uapi/linux/magic.h>
+ 
+ MODULE_AUTHOR("Miklos Szeredi <miklos@szeredi.hu>");
+@@ -54,6 +55,28 @@
+  "Global limit for the maximum congestion threshold an "
+  "unprivileged user can set");
+ 
++/*
++ * geckon: What is known of a folder of the host takes a kilobyte for each file,
++ * and to learn it again takes a trip to the host for each.  Whoever gives the
++ * memory of idle files back to the host may set how many entries of a folder
++ * to leave alone meanwhile.  When memory is really short, it is zero.
++ */
++unsigned int geckon_remember;
++module_param_named(remember, geckon_remember, uint, 0644);
++MODULE_PARM_DESC(remember, "How many entries of a folder not to forget now");
++static unsigned long (*geckon_count)(struct shrinker *, struct shrink_control *);
++
++static unsigned long geckon_shrink_count(struct shrinker *shrink,
++					struct shrink_control *sc)
++{
++	unsigned long count = geckon_count(shrink, sc);
++	unsigned int keep = READ_ONCE(geckon_remember);
++
++	if (count == SHRINK_EMPTY || !keep)
++		return count;
++	return count > keep ? count - keep : 0;
++}
++
+ #define FUSE_DEFAULT_BLKSIZE 512
+ 
+ /** Congestion starts at 75% of maximum */
+@@ -231,6 +254,7 @@
+ {
+ 	struct fuse_conn *fc = get_fuse_conn(inode);
+ 	struct fuse_inode *fi = get_fuse_inode(inode);
++	bool valid;
+ 
+ 	lockdep_assert_held(&fi->lock);
+ 
+@@ -245,11 +269,23 @@
+ 	 * fi->attr_version != 0 -> this is not a new inode
+ 	 * evict_ctr == fuse_get_evict_ctr() -> no evicts while during request
+ 	 */
+-	if (!evict_ctr || fi->attr_version || evict_ctr == fuse_get_evict_ctr(fc))
+-		set_mask_bits(&fi->inval_mask, STATX_BASIC_STATS, 0);
++	valid = !evict_ctr || fi->attr_version || evict_ctr == fuse_get_evict_ctr(fc);
++	/* geckon: not to be trusted until all of them are here, see the end */
++	WRITE_ONCE(fi->i_time, 0);
++	smp_wmb();
+ 
+ 	fi->attr_version = atomic64_inc_return(&fc->attr_version);
+-	fi->i_time = attr_valid;
++	if (fc->geckon_changes) {
++		assign_bit(FUSE_I_ANY_OWNER, &fi->state,
++			   attr->flags & GECKON_ATTR_ANY_OWNER);
++		assign_bit(FUSE_I_WATCHED, &fi->state,
++			   attr->flags & GECKON_ATTR_WATCHED);
++		assign_bit(FUSE_I_NO_CAPS, &fi->state,
++			   attr->flags & GECKON_ATTR_NO_CAPS);
++		fi->geckon_messages = attr->rdev;
++		assign_bit(FUSE_I_UNTIL_MESSAGE, &fi->state,
++			   attr->flags & GECKON_ATTR_UNTIL_MESSAGE);
++	}
+ 
+ 	inode->i_ino     = fuse_squash_ino(attr->ino);
+ 	inode->i_mode    = (inode->i_mode & S_IFMT) | (attr->mode & 07777);
+@@ -304,6 +340,9 @@
+ 	fi->orig_i_mode = inode->i_mode;
+ 	if (!fc->default_permissions)
+ 		inode->i_mode &= ~S_ISVTX;
++	/* These bits mean nothing when the owner is whoever asks */
++	if (test_bit(FUSE_I_ANY_OWNER, &fi->state))
++		inode->i_mode &= ~(S_ISUID | S_ISGID | S_ISVTX);
+ 
+ 	fi->orig_ino = attr->ino;
+ 
+@@ -316,6 +355,14 @@
+ 	 * anyway. Its less efficient but should be safe.
+ 	 */
+ 	inode->i_flags &= ~S_NOSEC;
++
++	/*
++	 * geckon: In the end.  Others look at these without the lock, and what they
++	 * take for valid has to be here by then.
++	 */
++	smp_store_release(&fi->i_time, attr_valid);
++	if (valid)
++		set_mask_bits(&fi->inval_mask, STATX_BASIC_STATS, 0);
+ }
+ 
+ u32 fuse_get_cache_mask(struct inode *inode)
+@@ -328,6 +375,88 @@
+ 	return STATX_MTIME | STATX_CTIME | STATX_SIZE;
+ }
+ 
++/* geckon: Whoever drops cached pages without the inode lock says so, see geckon_sent() */
++static u32 geckon_drop_begin(struct fuse_inode *fi)
++{
++	u32 writes;
++
++	spin_lock(&fi->lock);
++	fi->geckon_dropping++;
++	writes = fi->geckon_writes;
++	spin_unlock(&fi->lock);
++	return writes;
++}
++
++/* Returns with fi->lock held */
++static void geckon_drop_end(struct fuse_inode *fi)
++{
++	spin_lock(&fi->lock);
++	fi->geckon_dropping--;
++	fi->geckon_drops++;
++}
++
++/*
++ * geckon: Drops what is cached of a file.  A write unlocks its pages before the
++ * host has them, so a page dropped meanwhile may be read back without what is
++ * being written to it.  The writer drops such pages in the end, and the seal is
++ * off.  Returns geckon_writes the cache is clean since, odd if it is not.
++ */
++u32 geckon_drop(struct inode *inode)
++{
++	struct fuse_inode *fi = get_fuse_inode(inode);
++	u32 writes = geckon_drop_begin(fi);
++	bool clean = !invalidate_inode_pages2(inode->i_mapping) && !(writes & 1);
++
++	geckon_drop_end(fi);
++	if (!clean || fi->geckon_writes != writes) {
++		fi->geckon_seal = 0;
++		clear_bit(FUSE_I_SEALED, &fi->state);
++	}
++	spin_unlock(&fi->lock);
++	return clean ? writes : 1;
++}
++
++/* geckon: As geckon_drop(), but only the pages from @start to @end */
++void geckon_drop_range(struct inode *inode, pgoff_t start, pgoff_t end)
++{
++	struct fuse_inode *fi = get_fuse_inode(inode);
++
++	geckon_drop_begin(fi);
++	invalidate_inode_pages2_range(inode->i_mapping, start, end);
++	geckon_drop_end(fi);
++	spin_unlock(&fi->lock);
++}
++
++/*
++ * geckon: The host has what was written from @start to @end.  If pages have been
++ * dropped since the write began, some may have been read back before that.
++ */
++void geckon_sent(struct inode *inode, loff_t start, loff_t end)
++{
++	struct fuse_inode *fi = get_fuse_inode(inode);
++	bool dropped;
++
++	spin_lock(&fi->lock);
++	dropped = fi->geckon_dropping || fi->geckon_drops != fi->geckon_began;
++	spin_unlock(&fi->lock);
++	if (dropped && start < end)
++		invalidate_inode_pages2_range(inode->i_mapping, start >> PAGE_SHIFT,
++					      (end - 1) >> PAGE_SHIFT);
++}
++
++/* geckon: The host has emptied the file for us, and @seal is what it saw then. */
++void geckon_emptied(struct inode *inode, u32 seal)
++{
++	struct fuse_inode *fi = get_fuse_inode(inode);
++	u32 writes = geckon_drop_begin(fi);
++
++	truncate_pagecache(inode, 0);
++	geckon_drop_end(fi);
++	fi->geckon_seal = writes & 1 || fi->geckon_writes != writes ? 0 : seal;
++	clear_bit(FUSE_I_SEALED, &fi->state);
++	spin_unlock(&fi->lock);
++}
++
+ static void fuse_change_attributes_i(struct inode *inode, struct fuse_attr *attr,
+ 				     struct fuse_statx *sx, u64 attr_valid,
+ 				     u64 attr_version, u64 evict_ctr)
+@@ -337,7 +466,12 @@
+ 	u32 cache_mask;
+ 	loff_t oldsize;
+ 	struct timespec64 old_mtime;
++	bool geckon = fc->geckon_changes && S_ISREG(inode->i_mode);
++	bool ours, dropped = false;
++	u32 seal = geckon_take_seal(fc, attr), writes = 1;
++	int tries = geckon ? 3 : 0;
+ 
++again:
+ 	spin_lock(&fi->lock);
+ 	/*
+ 	 * In case of writeback_cache enabled, writes update mtime, ctime and
+@@ -364,9 +498,24 @@
+ 	}
+ 
+ 	old_mtime = inode_get_mtime(inode);
+-	fuse_change_attributes_common(inode, attr, sx, attr_valid, cache_mask,
+-				      evict_ctr);
+-
++	/* geckon: nobody but us has changed what is in the cache */
++	ours = seal && seal == fi->geckon_seal && inode->i_size == attr->size;
++	/*
++	 * geckon: Otherwise old pages go first, with new attributes others trust the
++	 * cache.  With a new size go those read meanwhile too: what is past the old
++	 * size is zeros in them.
++	 */
++	if (tries && !ours && inode->i_mapping->nrpages &&
++	    (inode->i_size != attr->size ||
++	     (!dropped && (old_mtime.tv_sec != attr->mtime ||
++			   old_mtime.tv_nsec != attr->mtimensec ||
++			   (seal && fi->geckon_seal))))) {
++		spin_unlock(&fi->lock);
++		writes = geckon_drop(inode);
++		dropped = true;
++		tries--;
++		goto again;
++	}
+ 	oldsize = inode->i_size;
+ 	/*
+ 	 * In case of writeback_cache enabled, the cached writes beyond EOF
+@@ -375,13 +524,31 @@
+ 	 */
+ 	if (!(cache_mask & STATX_SIZE))
+ 		i_size_write(inode, attr->size);
++
++	fuse_change_attributes_common(inode, attr, sx, attr_valid, cache_mask,
++				      evict_ctr);
++	if (geckon) {
++		/* The number is about pages that are not older than it */
++		if (seal && !ours) {
++			u32 now = fi->geckon_writes;
++
++			ours = !(now & 1) && (!inode->i_mapping->nrpages ||
++					      (dropped && now == writes));
++			fi->geckon_seal = ours ? seal : 0;
++		}
++		assign_bit(FUSE_I_SEALED, &fi->state, ours);
++	}
++	/* geckon: the last one, it makes the others valid */
++	smp_store_release(&fi->geckon_change, attr->flags >> GECKON_CHANGE_SHIFT);
+ 	spin_unlock(&fi->lock);
+ 
+ 	if (!cache_mask && S_ISREG(inode->i_mode)) {
+ 		bool inval = false;
+ 
+ 		if (oldsize != attr->size) {
+-			truncate_pagecache(inode, attr->size);
++			/* geckon: no zeros into a page that is being written to */
++			if (!geckon)
++				truncate_pagecache(inode, attr->size);
+ 			if (!fc->explicit_inval_data)
+ 				inval = true;
+ 		} else if (fc->auto_inval_data) {
+@@ -398,7 +565,10 @@
+ 				inval = true;
+ 		}
+ 
+-		if (inval)
++		/* geckon: they are gone, but not those read with the old size */
++		if (geckon && oldsize != attr->size && inode->i_mapping->nrpages)
++			geckon_drop(inode);
++		else if (inval && !geckon)
+ 			invalidate_inode_pages2(inode->i_mapping);
+ 	}
+ 
+@@ -1291,6 +1461,7 @@
+ }
+ 
+ struct fuse_init_args {
++	u32 *geckon_changes;
+ 	struct fuse_args args;
+ 	struct fuse_init_in in;
+ 	struct fuse_init_out out;
+@@ -1438,6 +1609,8 @@
+ 
+ 			if (flags & FUSE_REQUEST_TIMEOUT)
+ 				timeout = arg->request_timeout;
++			if ((arg->unused[9] | arg->unused[10] << 16) == GECKON_MAGIC)
++				fc->geckon_changes = ia->geckon_changes;
+ 		} else {
+ 			ra_pages = fc->max_read / PAGE_SIZE;
+ 			fc->no_lock = 1;
+@@ -1514,6 +1687,17 @@
+ 	ia->in.flags = flags;
+ 	ia->in.flags2 = flags >> 32;
+ 
++	/* Never freed: the host may write to it as long as the VM runs. */
++	ia->geckon_changes = (u32 *)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
++						    GECKON_COUNTERS_ORDER);
++	if (ia->geckon_changes) {
++		phys_addr_t start = virt_to_phys(ia->geckon_changes);
++
++		ia->in.unused[0] = GECKON_MAGIC;
++		ia->in.unused[1] = lower_32_bits(start);
++		ia->in.unused[2] = upper_32_bits(start);
++	}
++
+ 	ia->args.opcode = FUSE_INIT;
+ 	ia->args.in_numargs = 1;
+ 	ia->args.in_args[0].size = sizeof(ia->in);
+@@ -1639,6 +1823,12 @@
+ 	if (sb->s_user_ns != &init_user_ns)
+ 		sb->s_iflags |= SB_I_UNTRUSTED_MOUNTER;
+ 	sb->s_flags &= ~(SB_NOSEC | SB_I_VERSION);
++
++	/* geckon: the same function for all, and nobody calls it yet */
++	if (sb->s_shrink->count_objects != geckon_shrink_count) {
++		WRITE_ONCE(geckon_count, sb->s_shrink->count_objects);
++		sb->s_shrink->count_objects = geckon_shrink_count;
++	}
+ }
+ 
+ static int fuse_fill_super_submount(struct super_block *sb,
+--- a/fs/fuse/readdir.c
++++ b/fs/fuse/readdir.c
+@@ -535,7 +535,8 @@
+ 	 * cache; both cases require an up-to-date mtime value.
+ 	 */
+ 	if (!ctx->pos && fc->auto_inval_data) {
+-		int err = fuse_update_attributes(inode, file, STATX_MTIME);
++		int err = fuse_update_attributes(inode, file, STATX_MTIME |
++				(fc->geckon_changes ? STATX_CTIME : 0));
+ 
+ 		if (err)
+ 			return err;
+@@ -548,6 +549,7 @@
+ 		/* Starting cache? Set cache mtime. */
+ 		if (!ctx->pos && !fi->rdc.size) {
+ 			fi->rdc.mtime = inode_get_mtime(inode);
++			fi->geckon_ctime = inode_get_ctime(inode);
+ 			fi->rdc.iversion = inode_query_iversion(inode);
+ 			fi->rdc.epoch = atomic_read(&fc->epoch);
+ 		}
+@@ -561,9 +563,13 @@
+ 	 */
+ 	if (!ctx->pos) {
+ 		struct timespec64 mtime = inode_get_mtime(inode);
++		struct timespec64 ctime = inode_get_ctime(inode);
+ 
++		/* geckon: tar, rsync and cp -p set mtime back, but not ctime */
+ 		if (inode_peek_iversion(inode) != fi->rdc.iversion ||
+ 		    !timespec64_equal(&fi->rdc.mtime, &mtime) ||
++		    (fc->geckon_changes &&
++		     !timespec64_equal(&fi->geckon_ctime, &ctime)) ||
+ 		    fi->rdc.epoch != atomic_read(&fc->epoch)) {
+ 			fuse_rdc_reset(inode);
+ 			goto retry_locked;
+@@ -653,7 +659,77 @@
+ 	 * need to fall back to uncached, since the position we were looking for
+ 	 * wasn't in the cache.
+ 	 */
+-	return res == FOUND_SOME ? 0 : UNCACHED;
++	return res == FOUND_SOME || ff->readdir.pos == ctx->pos ? 0 : UNCACHED;
++}
++
++/* Returns 1 if the directory continues in the next reply. */
++static int geckon_parse_dir(char *buf, size_t nbytes, struct file *file,
++			   loff_t *pos, u64 attr_version, u64 evict_ctr)
++{
++	while (nbytes >= FUSE_NAME_OFFSET_DIRENTPLUS) {
++		struct fuse_direntplus *entry = (struct fuse_direntplus *) buf;
++		struct fuse_dirent *dirent = &entry->dirent;
++		size_t reclen = FUSE_DIRENTPLUS_SIZE(entry);
++
++		/* An entry without a name marks the end */
++		if (!dirent->namelen) {
++			fuse_readdir_cache_end(file, *pos);
++			return 0;
++		}
++		if (dirent->namelen > FUSE_NAME_MAX || reclen > nbytes ||
++		    memchr(dirent->name, '/', dirent->namelen))
++			return -EIO;
++		fuse_add_dirent_to_cache(file, dirent, *pos);
++		if (fuse_direntplus_link(file, entry, attr_version, evict_ctr))
++			fuse_force_forget(file, entry->entry_out.nodeid);
++		*pos = dirent->off;
++		buf += reclen;
++		nbytes -= reclen;
++	}
++	return 1;
++}
++
++/*
++ * geckon: Reads the whole directory into the cache with as few requests as
++ * possible, no matter how small the buffer of the program is.
++ */
++static int geckon_fill_cache(struct file *file)
++{
++	struct inode *inode = file_inode(file);
++	struct fuse_mount *fm = get_fuse_mount(inode);
++	loff_t pos = 0;
++	ssize_t res;
++
++	do {
++		struct fuse_io_args ia = {};
++		struct fuse_args_pages *ap = &ia.ap;
++		size_t bufsize = min(SZ_128K, fm->fc->max_pages << PAGE_SHIFT);
++		struct page **pages = fuse_readdir_alloc_buf(ap, &bufsize, SZ_8K);
++		u64 attr_version = fuse_get_attr_version(fm->fc);
++		u64 evict_ctr = fuse_get_evict_ctr(fm->fc);
++
++		if (!pages)
++			return -ENOMEM;
++		fuse_read_args_fill(&ia, file, pos, bufsize, FUSE_READDIRPLUS);
++		ia.read.in.padding = 1; /* ask the host to mark the end */
++		res = fuse_simple_request(fm, &ap->args);
++		if (res > 0) {
++			void *buf = vm_map_ram(pages, ap->num_folios, -1);
++
++			if (buf) {
++				res = geckon_parse_dir(buf, res, file, &pos,
++						      attr_version, evict_ctr);
++				vm_unmap_ram(buf, ap->num_folios);
++			} else {
++				res = -ENOMEM;
++			}
++		}
++		kfree(ap->folios);
++		release_pages(pages, ap->num_folios);
++		kfree(pages);
++	} while (res > 0 && !fatal_signal_pending(current));
++
++	return res;
+ }
+ 
+ int fuse_readdir(struct file *file, struct dir_context *ctx)
+@@ -668,6 +744,11 @@
+ 	err = UNCACHED;
+ 	if (ff->open_flags & FOPEN_CACHE_DIR)
+ 		err = fuse_readdir_cached(file, ctx);
++	if (err == UNCACHED && !ctx->pos && get_fuse_conn(inode)->geckon_changes) {
++		err = geckon_fill_cache(file);
++		if (!err)
++			err = fuse_readdir_cached(file, ctx);
++	}
+ 	if (err == UNCACHED)
+ 		err = fuse_readdir_uncached(file, ctx);
+ 
+--- a/fs/fuse/virtio_fs.c
++++ b/fs/fuse/virtio_fs.c
+@@ -45,6 +45,10 @@
+ };
+ 
+ #define VQ_NAME_LEN	24
++#define FORGET_BATCH	64
++#define GECKON_POLL_NS	(20 * NSEC_PER_USEC)
++#define GECKON_SERVE_NS	(500 * NSEC_PER_USEC)
++#define GECKON_TAKEN	1
+ 
+ /* Per-virtqueue state */
+ struct virtio_fs_vq {
+@@ -54,9 +58,12 @@
+ 	struct list_head queued_reqs;
+ 	struct list_head end_reqs;	/* End these requests */
+ 	struct work_struct dispatch_work;
++	struct delayed_work kick_work;	/* geckon: see send_forget_request() */
++	unsigned int unkicked;
+ 	struct fuse_dev *fud;
+ 	bool connected;
+ 	bool sync;
++	u32 sent, got;		/* geckon: see virtio_fs_wait() */
+ 	long in_flight;		/* Requests and synchronous submissions */
+ 	struct completion in_flight_zero;
+ 	struct kobject *kobj;
+@@ -304,6 +311,7 @@
+ {
+ 	WARN_ON(fsvq->in_flight < 0);
+ 
++	flush_delayed_work(&fsvq->kick_work);
+ 	/* Wait for requests and synchronous submissions to finish. */
+ 	spin_lock(&fsvq->lock);
+ 	if (fsvq->in_flight) {
+@@ -614,6 +622,23 @@
+ 	}
+ }
+ 
++/* geckon: tells the host about FORGETs that have been waiting for company. */
++static void virtio_fs_kick_work(struct work_struct *work)
++{
++	struct virtio_fs_vq *fsvq = container_of(to_delayed_work(work),
++						 struct virtio_fs_vq, kick_work);
++	bool notify = false;
++
++	spin_lock(&fsvq->lock);
++	fsvq->unkicked = 0;
++	if (fsvq->connected)
++		notify = virtqueue_kick_prepare(fsvq->vq);
++	spin_unlock(&fsvq->lock);
++
++	if (notify)
++		virtqueue_notify(fsvq->vq);
++}
++
+ /*
+  * Returns 1 if queue is full and sender should wait a bit before sending
+  * next request, 0 otherwise.
+@@ -664,7 +689,17 @@
+ 
+ 	if (!in_flight)
+ 		inc_in_flight_req(fsvq);
+-	notify = virtqueue_kick_prepare(vq);
++	/*
++	 * geckon: every notification leaves the VM and wakes a host thread, and
++	 * nobody waits for a FORGET, so send them in batches.
++	 */
++	if (++fsvq->unkicked < FORGET_BATCH) {
++		notify = false;
++		schedule_delayed_work(&fsvq->kick_work, msecs_to_jiffies(10));
++	} else {
++		fsvq->unkicked = 0;
++		notify = virtqueue_kick_prepare(vq);
++	}
+ 	spin_unlock(&fsvq->lock);
+ 
+ 	if (notify)
+@@ -842,9 +877,12 @@
+ 		for (i = 0; i < ap->num_folios; i++) {
+ 			thislen = ap->descs[i].length;
+ 			if (len < thislen) {
+-				WARN_ON(ap->descs[i].offset);
++				/* geckon: a large folio may be read in parts */
++				size_t offset = ap->descs[i].offset;
++
+ 				folio = ap->folios[i];
+-				folio_zero_segment(folio, len, thislen);
++				folio_zero_segment(folio, offset + len,
++						   offset + thislen);
+ 				len = 0;
+ 			} else {
+ 				len -= thislen;
+@@ -869,6 +907,30 @@
+ 	kfree(w);
+ }
+ 
++static bool virtio_fs_retry_blocking(struct virtio_fs_vq *fsvq,
++				     struct fuse_req *req)
++{
++	struct virtio_fs *fs = fsvq->vq->vdev->priv;
++	struct virtio_fs_vq *normal = &fs->vqs[fs->mq_map[raw_smp_processor_id()]];
++	int ret;
++
++	kfree(req->argbuf);
++	req->argbuf = NULL;
++	req->out.h.error = 0;
++	clear_bit(FR_SENT, &req->flags);
++	ret = virtio_fs_enqueue_req(normal, req, false, GFP_NOFS);
++	if (ret < 0 && ret != -ENOSPC) {
++		/* Completing without the reply buffer: fail the request */
++		req->out.h.error = -EIO;
++		req->out.h.len = sizeof(struct fuse_out_header);
++		return false;
++	}
++	spin_lock(&fsvq->lock);
++	dec_in_flight_req(fsvq);
++	spin_unlock(&fsvq->lock);
++	return true;
++}
++
+ static void virtio_fs_complete_requests(struct virtio_fs_vq *fsvq,
+ 					bool inline_completion)
+ {
+@@ -886,6 +948,7 @@
+ 			virtqueue_disable_cb(vq);
+ 
+ 		while ((req = virtqueue_get_buf(vq, &len)) != NULL) {
++			WRITE_ONCE(fsvq->got, fsvq->got + 1);
+ 			if (!virtio_fs_verify_response(req, len)) {
+ 				req->out.h.error = -EIO;
+ 				req->out.h.len = sizeof(struct fuse_out_header);
+@@ -901,6 +964,11 @@
+ 	list_for_each_entry_safe(req, next, &reqs, list) {
+ 		list_del_init(&req->list);
+ 
++		/* geckon: the host would have to wait, let its worker do that */
++		if (fsvq->sync && req->out.h.error == -EDEADLK &&
++		    virtio_fs_retry_blocking(fsvq, req))
++			continue;
++
+ 		/* blocking async request completes in a worker context */
+ 		if (req->args->may_block) {
+ 			struct virtio_fs_req_work *w;
+@@ -991,6 +1059,7 @@
+ 	INIT_LIST_HEAD(&fsvq->end_reqs);
+ 	init_completion(&fsvq->in_flight_zero);
+ 
++	INIT_DELAYED_WORK(&fsvq->kick_work, virtio_fs_kick_work);
+ 	if (vq_type == VQ_REQUEST) {
+ 		INIT_WORK(&fsvq->done_work, virtio_fs_requests_done_work);
+ 		INIT_WORK(&fsvq->dispatch_work,
+@@ -1477,6 +1546,40 @@
+ }
+ 
+ /*
++ * geckon: The host watches a busy queue and answers sooner than the vCPU could
++ * leave the guest.  Returns false if there is no reply to request @seq, because
++ * it takes long or the host thread is not running.
++ *
++ * Another task may complete @req meanwhile, but a synchronous queue gets no
++ * background requests, so the caller still holds a reference to it.
++ */
++static bool virtio_fs_wait(struct virtio_fs_vq *fsvq, struct fuse_req *req,
++			   u32 seq)
++{
++	u64 start = ktime_get_mono_fast_ns();
++
++	for (;;) {
++		/* Replies come in the order of requests */
++		u32 got = READ_ONCE(fsvq->got);
++
++		if ((s32)(got - seq) > 0)
++			return true;
++		if (virtqueue_poll(fsvq->vq, (u16)got)) {
++			if (got == seq)
++				return true;
++			/* Another task sent it and has been preempted */
++			virtio_fs_complete_requests(fsvq, false);
++		}
++		/* The host marks a request it has begun to serve */
++		if (ktime_get_mono_fast_ns() - start >
++		    (READ_ONCE(req->out.h.error) == GECKON_TAKEN ?
++				GECKON_SERVE_NS : GECKON_POLL_NS))
++			return false;
++		cpu_relax();
++	}
++}
++
++/*
+  * Add a request to a virtqueue and kick the device.  If the virtqueue is
+  * full, queue the request on fsvq->queued_reqs for the dispatch worker and
+  * return -ENOSPC; the caller must not queue it a second time.  A full
+@@ -1500,6 +1603,7 @@
+ 	unsigned int i, hash;
+ 	int ret;
+ 	bool notify;
++	u32 seq;
+ 	struct fuse_pqueue *fpq;
+ 
+ 	/* Does the sglist fit on the stack? */
+@@ -1584,16 +1688,19 @@
+ 	/* Keep the queue alive through notification and inline completion. */
+ 	if (fsvq->sync)
+ 		inc_in_flight_req(fsvq);
++	seq = fsvq->sent++;
+ 	notify = virtqueue_kick_prepare(vq);
+ 
+ 	spin_unlock(&fsvq->lock);
+ 
+-	/* A sync queue must be serviced before the notification returns. */
+-	if (notify || fsvq->sync)
+-		virtqueue_notify(vq);
+-
+-	if (fsvq->sync)
++	if (fsvq->sync) {
++		/* A sync queue is serviced before the notification returns. */
++		if (notify || !virtio_fs_wait(fsvq, req, seq))
++			virtqueue_notify(vq);
+ 		virtio_fs_complete_requests(fsvq, true);
++	} else if (notify) {
++		virtqueue_notify(vq);
++	}
+ 
+ out:
+ 	/* On -ENOSPC, dispatch may already have taken req. */
+@@ -1609,6 +1716,22 @@
+ 	return ret;
+ }
+ 
++/* The vCPU stands still while the host serves its synchronous queue. */
++static bool virtio_fs_may_block(u32 opcode)
++{
++	switch (opcode) {
++	case FUSE_SETLKW: /* can wait for another task on the same vCPU */
++	case FUSE_FSYNC:
++	case FUSE_FSYNCDIR:
++	case FUSE_SYNCFS:
++	case FUSE_FALLOCATE:
++	case FUSE_COPY_FILE_RANGE:
++		return true;
++	default:
++		return false;
++	}
++}
++
+ static void virtio_fs_send_req(struct fuse_iqueue *fiq, struct fuse_req *req)
+ {
+ 	unsigned int cpu, queue_id;
+@@ -1622,9 +1745,8 @@
+ 
+ 	fs = fiq->priv;
+ 	cpu = raw_smp_processor_id();
+-	/* A blocking lock can wait for another task on the same vCPU. */
+ 	if (!test_bit(FR_BACKGROUND, &req->flags) &&
+-	    req->in.h.opcode != FUSE_SETLKW && cpu < fs->num_sync_queues)
++	    !virtio_fs_may_block(req->in.h.opcode) && cpu < fs->num_sync_queues)
+ 		queue_id = VQ_REQUEST + fs->num_request_queues + cpu;
+ 	else
+ 		queue_id = fs->mq_map[cpu];
+--- a/fs/fuse/xattr.c
++++ b/fs/fuse/xattr.c
+@@ -40,8 +40,10 @@
+ 		fm->fc->no_setxattr = 1;
+ 		err = -EOPNOTSUPP;
+ 	}
+-	if (!err)
++	if (!err) {
++		clear_bit(FUSE_I_NO_CAPS, &get_fuse_inode(inode)->state);
+ 		fuse_update_ctime(inode);
++	}
+ 
+ 	return err;
+ }
+@@ -58,6 +60,11 @@
+ 	if (fm->fc->no_getxattr)
+ 		return -EOPNOTSUPP;
+ 
++	/* geckon: the first write and every exec ask for it */
++	if (test_bit(FUSE_I_NO_CAPS, &get_fuse_inode(inode)->state) &&
++	    !strcmp(name, XATTR_NAME_CAPS))
++		return -ENODATA;
++
+ 	memset(&inarg, 0, sizeof(inarg));
+ 	inarg.size = size;
+ 	args.opcode = FUSE_GETXATTR;

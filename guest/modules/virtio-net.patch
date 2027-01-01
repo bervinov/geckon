@@ -1,0 +1,152 @@
+--- a/drivers/net/virtio_net.c
++++ b/drivers/net/virtio_net.c
+@@ -28,6 +28,8 @@
+ #include <net/xdp_sock_drv.h>
+ #include <net/page_pool/helpers.h>
+ 
++#include "geckon_idle.h"
++
+ static int napi_weight = NAPI_POLL_WEIGHT;
+ module_param(napi_weight, int, 0444);
+ 
+@@ -469,6 +471,11 @@
+ 
+ 	u64 device_stats_cap;
+ 
++	/* geckon: the CPU that has sent the last frame looks out for the answer, see geckon_idle.c */
++	struct geckon_card card;
++	int near;
++	unsigned int seen;
++
+ 	struct virtio_net_rss_config_hdr *rss_hdr;
+ 
+ 	/* Must be last as it ends in a flexible-array member. */
+@@ -743,6 +750,40 @@
+ 	return false;
+ }
+ 
++/*
++ * geckon: these run in the idle task with interrupts off. From start() to stop() the CPU owns the
++ * NAPI, so nobody else touches the queue, and the host sends no interrupts.
++ */
++static bool virtnet_watch_start(struct geckon_card *card)
++{
++	struct virtnet_info *vi = container_of(card, struct virtnet_info, card);
++	struct receive_queue *rq = &vi->rq[0];
++
++	if (READ_ONCE(vi->near) != smp_processor_id() || !napi_schedule_prep(&rq->napi))
++		return false;
++	vi->seen = virtqueue_enable_cb_prepare(rq->vq);
++	virtqueue_disable_cb(rq->vq);
++	return true;
++}
++
++static bool virtnet_watch_ready(struct geckon_card *card)
++{
++	struct virtnet_info *vi = container_of(card, struct virtnet_info, card);
++
++	return virtqueue_poll(vi->rq[0].vq, vi->seen);
++}
++
++static void virtnet_watch_stop(struct geckon_card *card, bool ready)
++{
++	struct virtnet_info *vi = container_of(card, struct virtnet_info, card);
++	struct receive_queue *rq = &vi->rq[0];
++
++	if (ready)
++		__napi_schedule(&rq->napi);
++	else
++		virtqueue_napi_complete(&rq->napi, rq->vq, 0);
++}
++
+ static void virtnet_tx_wake_queue(struct virtnet_info *vi,
+ 				struct send_queue *sq)
+ {
+@@ -3385,6 +3426,8 @@
+ 		goto kick_vq;
+ 	}
+ 
++	WRITE_ONCE(vi->near, raw_smp_processor_id());
++
+ 	/* timestamp packet in software */
+ 	skb_tx_timestamp(skb);
+ 
+@@ -7170,6 +7213,12 @@
+ 
+ 	enable_rx_mode_work(vi);
+ 
++	vi->near = -1;
++	vi->card.start = virtnet_watch_start;
++	vi->card.ready = virtnet_watch_ready;
++	vi->card.stop = virtnet_watch_stop;
++	geckon_watch(&vi->card);
++
+ 	pr_debug("virtnet: registered device %s with %d RX and TX vq's\n",
+ 		 dev->name, max_queue_pairs);
+ 
+@@ -7217,6 +7266,8 @@
+ {
+ 	struct virtnet_info *vi = vdev->priv;
+ 
++	geckon_watch(NULL);
++
+ 	virtnet_cpu_notif_remove(vi);
+ 
+ 	/* Make sure no work handler is accessing the device. */
+--- a/drivers/virtio/virtio_mmio.c
++++ b/drivers/virtio/virtio_mmio.c
+@@ -59,6 +59,7 @@
+ #include <linux/dma-mapping.h>
+ #include <linux/highmem.h>
+ #include <linux/interrupt.h>
++#include <linux/irq.h>
+ #include <linux/io.h>
+ #include <linux/list.h>
+ #include <linux/module.h>
+@@ -67,6 +68,7 @@
+ #include <linux/pm.h>
+ #include <linux/slab.h>
+ #include <linux/virtio.h>
++#include <uapi/linux/virtio_ids.h>
+ #include <linux/virtio_config.h>
+ #include <uapi/linux/virtio_mmio.h>
+ #include <linux/virtio_ring.h>
+@@ -91,6 +93,9 @@
+ 
+ 	/* True if enable_irq_wake() succeeded for the shared IRQ. */
+ 	bool wake_irq_enabled;
++
++	/* geckon: interrupts tell about the queues and nothing else, see vm_interrupt(). */
++	bool only_queues;
+ };
+ 
+ /* Configuration interface */
+@@ -299,6 +304,17 @@
+ 	unsigned long status;
+ 	irqreturn_t ret = IRQ_NONE;
+ 
++	/*
++	 * geckon: every access to a register leaves the virtual CPU for microseconds. The interrupt
++	 * is edge triggered, and these devices never change their configuration, so it can only
++	 * be about the queues.
++	 */
++	if (vm_dev->only_queues) {
++		virtio_device_for_each_vq(&vm_dev->vdev, vq)
++			vring_interrupt(irq, vq);
++		return IRQ_HANDLED;
++	}
++
+ 	/* Read and acknowledge interrupts */
+ 	status = readl(vm_dev->base + VIRTIO_MMIO_INTERRUPT_STATUS);
+ 	writel(status, vm_dev->base + VIRTIO_MMIO_INTERRUPT_ACK);
+@@ -471,6 +487,10 @@
+ 	if (irq < 0)
+ 		return irq;
+ 
++	vm_dev->only_queues = irq_get_trigger_type(irq) == IRQ_TYPE_EDGE_RISING &&
++			      (vdev->id.device == VIRTIO_ID_NET ||
++			       vdev->id.device == VIRTIO_ID_BLOCK ||
++			       vdev->id.device == VIRTIO_ID_FS);
+ 	err = request_irq(irq, vm_interrupt, IRQF_SHARED,
+ 			dev_name(&vdev->dev), vm_dev);
+ 	if (err)

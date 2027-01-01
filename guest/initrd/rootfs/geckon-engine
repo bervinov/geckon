@@ -1,0 +1,165 @@
+#!/bin/sh
+# Keeps Docker going: "geckon-engine containerd" and "geckon-engine dockerd" start these programs, and if they crash,
+# start them again. Containers go on working: each is held by its own containerd-shim, not by them.
+#
+# The Docker socket is opened before dockerd (see guest/listen), here it is number 3. It outlives dockerd: commands wait
+# until dockerd is back, and containers that mounted docker.sock (Portainer, Traefik) are not left with a dead file.
+name=$1 log=/var/log/$1.log
+containerd=/run/docker/containerd/containerd.sock
+now() { cut -d' ' -f1 /proc/uptime; }
+since() { awk "BEGIN { printf \"%$2\", $(now) - $1 }"; }
+say() { echo "geckon-engine: $1"; } # geckon status shows the last such line
+ready() { printf 'GET /_ping HTTP/1.0\r\n\r\n' | socat -t 15 - UNIX-CONNECT:/run/docker.sock 2>/dev/null | grep -q OK; }
+
+start_containerd() {
+    # Our own runc goes before the real one: it knows about containers thawed by geckon-helper (see guest/modules/runc.c)
+    export PATH=/etc/geckon-bin:$PATH
+    exec containerd --config /etc/containerd.toml
+}
+start_dockerd() {
+    i=0; until [ -S $containerd ]; do # when geckon starts, wait 5 seconds at most: let dockerd name the reason
+        [ $total = 0 ] && [ $i -ge 500 ] && break
+        sleep .01; i=$((i + 1))
+    done
+    # dockerd learns from its own group whether Linux can limit swap, and the root group has no such limits. Then it
+    # would lift them from all, and a program with a leak would fill the disk of the Mac, not die at its memory limit.
+    echo +memory >/sys/fs/cgroup/cgroup.subtree_control
+    mkdir -p /sys/fs/cgroup/engine && echo 0 >/sys/fs/cgroup/engine/cgroup.procs
+    # This is how systemd passes a socket. By the process number dockerd sees that the socket is meant for it.
+    read -r LISTEN_PID _ </proc/self/stat; export LISTEN_PID LISTEN_FDS=1
+    # host-gateway is the Mac, not the VM. The usual 64 MB in /dev/shm are too few for browsers and Postgres, so the
+    # limit is half of the memory, as in Linux itself. How long to wait for containers at shutdown is up to geckon-stop.
+    exec dockerd --config-file "$settings" -H fd:// --containerd $containerd --host-gateway-ip 192.168.127.254 \
+        --shutdown-timeout 3600 \
+        --default-shm-size "$(awk '/^MemTotal/ { print int($2 / 2) "k" }' /proc/meminfo)"
+}
+
+why() { # why the program $pid crashed with code $code
+    if dmesg | grep -q "Killed process $pid "; then
+        echo "Linux ran out of memory"
+    elif [ $code -gt 128 ]; then
+        echo "signal $((code - 128))"
+    else
+        tail -c +$((size + 1)) "$log" |
+            awk '/^(panic|fatal error|SIG|failed to start daemon)/ { print; found = 1; exit } { last = $0 } END { if (!found) print last }' | cut -c1-400
+    fi
+}
+
+# With the usual settings a new dockerd would first stop all containers and bring back only those with restart: always.
+# live-restore leaves them running, but docker swarm cannot be turned on with it, and at shutdown dockerd would not stop
+# anybody. So it is on only while dockerd is coming back. If daemon.json has this key itself, that one wins: of two
+# equal keys Docker takes the last.
+live() { # true or false
+    own=$(tr -d '\000-\037' </run/engine/own.json); own=${own#*\{}
+    case $own in (*[!\ }]*) own=", $own" ;; (*) own=} ;; esac
+    printf '{"live-restore": %s%s\n' "$1" "$own" >"$settings"
+}
+# A container that was starting at the moment of the crash already runs, but dockerd had no time to record it. docker ps
+# does not show it, docker rm does not stop it, it would live until Linux shuts down. Its docker run has failed: end it.
+tasks=/run/docker/containerd/daemon/io.containerd.runtime.v2.task/moby
+recorded() { grep -qs "\"Pid\":$pid," "/var/lib/docker/containers/$id/config.v2.json"; }
+strays() ( # how to ask about a container: docker inspect waits while it starts, and once it answers, all is recorded
+    for file in $tasks/*/init.pid; do
+        id=${file%/*} id=${id##*/} pid=$(cat "$file") || continue
+        # The records may lie elsewhere (data-root, userns-remap): then we cannot judge and leave all containers alone.
+        [ -e "/var/lib/docker/containers/$id/config.v2.json" ] || continue
+        recorded || { "$@" "$id"; recorded; } || { grep -q "$id" "/proc/$pid/cgroup" && kill -9 "$pid"; }
+    done
+) >/dev/null 2>&1
+prepare() { # before dockerd is started again
+    strays false
+    echo 1 >/sys/fs/cgroup/docker/buildkit/cgroup.kill # the steps of docker build are left without an owner
+    working=$(grep -ls 'populated 1' /sys/fs/cgroup/docker/*/cgroup.events | sed -nE 's:.*/([0-9a-f]{64})/.*:\1:p')
+    settings=/run/engine/daemon-$total.json; live true # each start has its own: the finish of an earlier one does no harm
+    # With swarm on, dockerd does not start with live-restore. And after three failures with it, try without it.
+    if [ -e /var/lib/docker/swarm/docker-state.json ] || [ $failed -gt 2 ]; then settings=/run/engine/own.json; fi
+    rm -f /run/engine/up
+} 2>/dev/null
+finish() { # waits until the new dockerd $pid answers, and does the rest
+    until ready; do [ -d "/proc/$pid" ] || return; sleep .1; done
+    [ -d "/proc/$pid" ] || return # it was the next one that answered
+    : >/run/engine/up
+    took=$(since $fell .1f) end=
+    strays docker inspect # when containerd has crashed too, such a container could appear later
+    if [ $settings != /run/engine/own.json ]; then
+        live false; kill -HUP "$pid" 2>/dev/null
+        [ -z "$working" ] || end=", containers kept running"
+    elif [ -n "$working" ]; then
+        for id in $working; do # it brings swarm tasks back itself
+            [ -n "$(docker inspect -f '{{index .Config.Labels "com.docker.swarm.task.id"}}' "$id")" ] || docker start "$id"
+        done >/dev/null 2>&1
+        end=", containers were restarted"
+    fi
+    # The new dockerd has put its rule after ours (see geckon-start), and all ports would go through docker-proxy.
+    for protocol in tcp udp; do for action in -A -D; do
+        iptables -t nat $action PREROUTING -i eth0 -p $protocol -j DNAT --to-destination 127.0.0.1
+    done; done
+    [ $total = 1 ] || end="$end. This is crash number $total since the start"
+    say "$what crashed at $at ($reason), Docker is back in $took s$end"
+}
+
+# Your own settings for dockerd (image mirrors, registries without HTTPS, a proxy) are on the Mac next to its socket.
+if [ $name = dockerd ]; then
+    socket=$(printf "$(sed 's/.*geckon.docker=\([^ ]*\).*/\1/' /proc/cmdline)")
+    settings=${socket%/*}/daemon.json; [ -f "$settings" ] || settings=/dev/null
+    # The Docker socket of the Mac: testcontainers, Portainer and CI mount it by the path from DOCKER_HOST.
+    # Before dockerd: it begins at once to start the containers that need the socket.
+    chgrp docker /run/docker.sock; mount --bind /run/docker.sock "$socket"
+fi
+# If the Mac has refused a write, the disk of Linux stays read-only, and Docker will not come up on it. This is not ":":
+# after such an error the shell would exit without a word.
+true >"$log" || {
+    echo "geckon-error: could not write to the drive of this Mac. Run geckon start again, and if it repeats, check the drive with Disk Utility"
+    reboot -f
+}
+row=0 failed=0 total=0 begin=0 size=0
+until [ -e /run/engine/stop ]; do # we are shutting down, see geckon-stop
+    [ $total = 0 ] || [ $name = containerd ] || prepare
+    [ $name = containerd ] || rm -f /run/engine/fell # that crash found dockerd already down
+    start_$name >>"$log" 2>&1 &
+    # The number goes to a file: docker:dind has the same dockerd and containerd in its container, a name does not tell.
+    pid=$!; echo $pid >/run/engine/$name
+    if [ $name = dockerd ]; then
+        if [ $total = 0 ]; then cat "$settings" >/run/engine/own.json; else finish & fi
+    fi
+    wait $pid; code=$?; rm /run/engine/$name
+    [ -e /run/engine/stop ] && exit
+
+    fell=$(now) at=$(date +%H:%M) what=$name total=$((total + 1)) row=$((row + 1))
+    [ "$(since $begin d)" -lt 60 ] || row=1
+    if [ $total = 1 ] || [ -e /run/engine/up ]; then failed=0; else failed=$((failed + 1)); fi # how many failures in a row
+    if [ $name = containerd ]; then
+        # dockerd will never learn about those that finish while containerd is away, and they would be shown as running.
+        # So we bring dockerd back too: when it starts, it asks about each of them.
+        rm -f $containerd; why >/run/engine/fell; kill -9 $(cat /run/engine/dockerd) 2>/dev/null
+        reason=$(cat /run/engine/fell)
+    elif mv /run/engine/fell /run/engine/reason 2>/dev/null; then
+        what=containerd reason=$(cat /run/engine/reason) # the pause, if needed, is made by containerd
+    else
+        reason=$(why)
+    fi
+    # The main part of a long crash trace goes to the log on the Mac.
+    tail -c +$((size + 1)) "$log" | awk '/^(panic|fatal error|SIG)/ { on = 1 } on && n++ < 40'
+    if [ $name = dockerd ] && ! [ -e /run/engine/ready ] && { [ $what = dockerd ] || [ $row -gt 3 ]; }; then
+        # It did not come up when geckon started: the cause is the settings or the disk, and it won't come up on its own.
+        tail -5 "$log"
+        if [ -e /var/lib/geckon-update/trial ]; then
+            sh /etc/geckon-update fail "$what: $reason" # the next start brings back the old Docker
+        else
+            echo "geckon-error: $what failed: $reason"
+        fi
+        sync; reboot -f
+    fi
+    # Crashes in a row get a pause: 1, 2, 4 and so on up to 30 seconds. After containerd it pauses, and dockerd waits.
+    if [ $what != $name ]; then
+        :
+    elif [ $row = 1 ]; then
+        say "$what crashed at $at ($reason), restarting"
+    else
+        pause=30; [ $row -gt 6 ] || pause=$((1 << (row - 2)))
+        say "$what crashed at $at ($reason), $row times in a row, next try in $pause s"
+        sleep $pause
+    fi
+    [ "$(wc -c <"$log")" -lt 10000000 ] || true >"$log"
+    begin=$(now) size=$(wc -c <"$log")
+done

@@ -1,0 +1,85 @@
+#!/bin/sh
+# Linux keeps the files it has read until memory runs out, and to the Mac all that memory is in use. So we give back the
+# excess ourselves: all of it soon after the start, then a quarter every 30 seconds. What is needed soon comes back, the
+# rest goes cold. The disk of the VM is in the macOS cache anyway, and macOS gives that memory to other programs itself.
+# With the word now it gives back the whole excess at once: the Mac is short of memory (see src/pressure.rs).
+keep=65536 portion=32768 least=1024 # KB
+# What Linux knows about the folders of the Mac is left alone: a file takes a kilobyte, but each would have to be asked about anew,
+# and the first walk after a break would take five times longer. So many entries of a folder does each container remember, two for
+# a file. When Linux itself needs the memory, it takes them too.
+remember=/sys/module/fuse/parameters/remember entries=32768
+
+# Are more than $1 tasks running now, not counting us.
+busy() { read -r _ _ _ tasks _ </proc/loadavg; [ "${tasks%/*}" -gt $(($1 + 1)) ]; }
+returned() { awk '$1 == "workingset_refault_file" { print $2 * 4 }' /proc/vmstat; }
+
+# Do writes wait for space on the Mac: some are under way, and none of them ends? Then nothing may be taken: a program that
+# has to read its own code again could get stuck behind those writes, and nobody knows for how long.
+waits() {
+    read -r _ writes </sys/block/vda/inflight && [ "$writes" -gt 0 ] || return
+    read -r _ _ _ _ ended _ </sys/block/vda/stat
+    sleep .5
+    read -r _ _ _ _ later _ </sys/block/vda/stat
+    [ "$later" = "$ended" ]
+}
+
+# Compaction waits for every write that is under way.
+tidy() { waits || /etc/geckon-tidy; }
+
+# How many KB of files Linux keeps.
+files() { awk '/^(Ina|A)ctive\(file\):/ { sum += $2 } END { print sum }' /proc/meminfo; }
+
+# Asks for $1 KB. The answer is no if there is nothing more to take.
+take() {
+    echo $entries >$remember
+    echo "$1K swappiness=0" >/sys/fs/cgroup/memory.reclaim
+    set -- $?
+    echo 0 >$remember
+    return $1
+} 2>/dev/null
+
+# How many KB are free in chunks smaller than 2 MB. These are the first two lines of the file.
+loose() { { read -r _ all && read -r _ whole; } </proc/vmstat; echo $(((all - whole) * 4)); }
+
+# Gives back up to $1 KB in portions and stops if what it gave back is read again at once. Do not ask for
+# everything at once: the kernel would go round in circles over files that programs cannot work without,
+# and everything would freeze. For a small amount do not ask at all: every request wakes all processors.
+give() {
+    left=$1
+    while [ $left -ge $least ] && ! waits; do
+        before=$(returned)
+        take $((left < portion ? left : portion)) || break
+        sleep .5
+        [ $(($(returned) - before)) -lt $((portion / 8)) ] && ! busy "$(nproc)" || break
+        left=$((left - portion))
+    done
+}
+
+# There is no time to look who needs what. The answer is how many KB went back.
+if [ "$1" = now ]; then
+    before=$(files) left=$((before - keep))
+    while [ $left -ge $least ] && take $((left < portion ? left : portion)); do left=$((left - portion)); done
+    tidy
+    echo $((before - $(files)))
+    exit
+fi
+
+# People usually bring a project up right after geckon start. We wait for five quiet seconds in a row, a minute at most.
+quiet=0
+for _ in $(seq 60); do
+    sleep 1
+    busy 0 && quiet=0 || quiet=$((quiet + 1))
+    [ $quiet -lt 5 ] || break
+done
+give 1048576
+tidy; rest=$(loose)
+while sleep 30; do
+    give $((($(files) - keep) / 4))
+    # Put whole chunks together when clearly more memory is free in scattered pieces than was left the last time.
+    now=$(loose)
+    if [ $now -lt $rest ]; then
+        rest=$now
+    elif [ $((now - rest)) -gt 65536 ] && ! busy "$(nproc)"; then
+        tidy; rest=$(loose)
+    fi
+done

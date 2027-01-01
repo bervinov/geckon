@@ -1,0 +1,28 @@
+[package]
+name = "geckon"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.91" # BTreeMap::extract_if. We test with the version installed here, which is newer
+license = "Apache-2.0"
+
+[dependencies]
+krun-devices = "=0.1.0-2.0.0"
+libc = "0.2"
+libkrun = { version = "2.0.0", features = ["blk", "net"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1"
+
+# Mac folders are served by src/share.rs, see vendor/krun-devices.patch.
+[patch.crates-io]
+krun-devices = { path = "vendor/krun-devices" }
+
+# Every unsafe block says why it is sound.
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

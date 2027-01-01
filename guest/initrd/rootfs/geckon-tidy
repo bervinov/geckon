@@ -1,0 +1,31 @@
+#!/bin/sh
+# Gives free memory back to the Mac, best of all in whole pieces of 2 MB, but it is freed all over the place. The
+# kernel keeps hundreds of megabytes of free pages in stock for each processor, and compaction does not touch them.
+# So first we lower the limit of these stocks as far as it goes: each pass gives back part of the excess, and all
+# of them take 10 ms. Compaction itself puts what it has moved into the stocks, the second round collects that.
+limit=/proc/sys/vm/percpu_pagelist_high_fraction
+reporting=/sys/module/page_reporting/parameters
+usual() { echo 9 >$reporting/page_reporting_order; echo 200 >$reporting/page_reporting_delay_ms; echo 10000 >$reporting/page_reporting_rest_ms; }
+trap 'echo 0 >$limit; usual; exit 1' HUP INT TERM # or Linux would go on waking the Mac 20 times a second
+echo 50 >$reporting/page_reporting_delay_ms
+echo 0 >$reporting/page_reporting_rest_ms # everything that is free, not only what has been free for 10 seconds
+for _ in 1 2; do
+    echo 1000000 >$limit
+    for _ in $(seq 30); do echo 1 >/proc/sys/vm/stat_refresh; done
+    echo 0 >$limit
+    echo 1 >/proc/sys/vm/compact_memory
+done
+# What is still scattered goes back in pieces of 64 KB and more (order 4), but only once: in ordinary work small
+# pieces are soon needed again, and each page given back would mean another trip to the Mac. This goes on while there
+# is something to give. Two cleanups at once would be in each other's way: the second waits, a third has no need to.
+{
+    flock -n 8 || exit 0
+    flock 9
+    trap usual EXIT; trap 'exit 1' HUP INT TERM
+    flock -u 8
+    echo 50 >$reporting/page_reporting_delay_ms
+    echo 0 >$reporting/page_reporting_rest_ms
+    echo 4 >$reporting/page_reporting_order
+    echo 1 >/proc/sys/vm/compact_memory
+    sleep 3
+} 8>/run/geckon-tidy.next 9>/run/geckon-tidy.now </dev/null >/dev/null 2>&1 & # so that the caller does not wait

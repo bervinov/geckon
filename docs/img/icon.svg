@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+<style>@media (prefers-color-scheme: light) { .back { fill: #FFFFFF } .face { stroke: #0F1014 } .face g { fill: #0F1014 } }</style>
+<title>geckon</title>
+<path class="back" fill="#0F1014" d="M1000 500L1000 656.1C1000 755.1 1000 804.6 983.1 857.9C962 916.1 916.1 962 857.9 983.1C804.6 1000 755.1 1000 656.1 1000L343.9 1000C244.9 1000 195.4 1000 142.1 983.1C83.9 962 38 916.1 16.9 857.9C0 804.6 0 755.1 0 656.1L0 343.9C0 244.9 0 195.4 16.9 142.1C38 83.9 83.9 38 142.1 16.9C195.4 0 244.9 0 343.9 0L656.1 0C755.1 0 804.6 0 857.9 16.9C916.1 38 962 83.9 983.1 142.1C1000 195.4 1000 244.9 1000 343.9Z"/>
+<g class="face" transform="translate(-297.37 182.99) scale(1.2913)" fill="none" stroke="#FFFFFF" stroke-width="49.56" stroke-linecap="round" stroke-linejoin="round"><path d="M556 26C592 25 607 55 638 61C672 69 704 33 747 49C833 82 812 127 837 183C847 205 873 214 881 237C925 358 771 422 684 453C619 477 553 457 493 426C400 379 292 341 377 205C388 188 405 178 415 163C448 112 442 28 556 26Z"/><path stroke-width="42.13" d="M559.31 309.3Q613.7 371.3 668.09 301.3"/><g fill="#FFFFFF" stroke="none"><ellipse cx="517" cy="223.5" rx="39.1" ry="43.01"/><ellipse cx="704.7" cy="225.2" rx="39.1" ry="43.01"/></g></g>
+</svg>

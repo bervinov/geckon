@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 432" width="900" height="432" role="img">
+<title>How a project falls asleep and wakes up</title>
+<style>text{font:13px system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif}.t{font-weight:600}.s{font-size:12px}.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;font-size:12px}.a{fill:none;stroke-width:1.5}.dash{stroke-dasharray:5 4}.halo,.svcH,.vmH,.linH,.hostH,.badH,.svcBH,.vmBH{paint-order:stroke;stroke-width:5px;stroke-linejoin:round}.bg{fill:#17181D;stroke:none}text{fill:#F5F5F7}.s{fill:#A8ACB7}.a{stroke:#F5F5F7}.h{fill:#F5F5F7}.cell{fill:#24262D}.halo{stroke:#17181D}.host{fill:#33363F;stroke:#757A86}.hostT{fill:#757A86}.hostC{stroke:#757A86}.hostH{stroke:#33363F}.svc{fill:#1D3557;stroke:#8FBAF3}.svcT{fill:#8FBAF3}.svcC{stroke:#8FBAF3}.svcH{stroke:#1D3557}.vm{fill:#1F3D31;stroke:#7FD3AF}.vmT{fill:#7FD3AF}.vmC{stroke:#7FD3AF}.vmH{stroke:#1F3D31}.lin{fill:#3A2F4D;stroke:#C9B3EE}.linT{fill:#C9B3EE}.linC{stroke:#C9B3EE}.linH{stroke:#3A2F4D}.bad{fill:#4F2319;stroke:#FF9A86}.badT{fill:#FF9A86}.badC{stroke:#FF9A86}.badH{stroke:#4F2319}.svcB{fill:#1A2A42;stroke:#8FBAF3}.svcBH{stroke:#1A2A42}.vmB{fill:#1C3229;stroke:#7FD3AF}.vmBH{stroke:#1C3229}</style>
+<defs><marker id="m" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="h"/></marker></defs>
+<rect width="900" height="432" rx="16" class="bg"/>
+<rect x="40" y="60" width="200" height="86" rx="8" class="lin" />
+<text x="140.0" y="89.5" class="t" text-anchor="middle">Running</text>
+<text x="140.0" y="107.5" class="s" text-anchor="middle">containers as usual,</text>
+<text x="140.0" y="125.5" class="s" text-anchor="middle">with CPU and memory</text>
+<rect x="350" y="60" width="200" height="86" rx="8" class="svc" />
+<text x="450.0" y="89.5" class="t" text-anchor="middle">Asleep</text>
+<text x="450.0" y="107.5" class="s" text-anchor="middle">not a single instruction,</text>
+<text x="450.0" y="125.5" class="s" text-anchor="middle">memory still in Linux</text>
+<rect x="660" y="60" width="200" height="86" rx="8" class="svc" />
+<text x="760.0" y="89.5" class="t" text-anchor="middle">Asleep, memory on disk</text>
+<text x="760.0" y="107.5" class="s" text-anchor="middle">pages are in swap.img,</text>
+<text x="760.0" y="125.5" class="s" text-anchor="middle">8 MB per container stay</text>
+<text x="40" y="36" class="t">Falling asleep</text>
+<path d="M242 103L348 103" class="a" marker-end="url(#m)"/>
+<path d="M552 103L658 103" class="a" marker-end="url(#m)"/>
+<text x="295" y="90" class="s halo" text-anchor="middle">cgroup freeze</text>
+<text x="605" y="90" class="s halo" text-anchor="middle">reclaim</text>
+<rect x="40" y="164" width="510" height="100" rx="6" class="host" />
+<text x="56" y="185" class="s t">Falls asleep only if all of this is true (projects.rs, idle.rs):</text>
+<text x="56" y="203" class="s">· nobody has used its ports and addresses for 15 minutes</text>
+<text x="56" y="219" class="s">· for 5 minutes it was not busy by itself: under 5 % of a core, no connections</text>
+<text x="64" y="235" class="s">  to the internet, other projects and the Mac, nobody in docker exec</text>
+<text x="56" y="251" class="s">· it has no scheduler (cron, Celery beat), no UDP port and no host network</text>
+<rect x="568" y="164" width="292" height="100" rx="6" class="host" />
+<text x="584" y="185" class="s t">Gives the memory back only if:</text>
+<text x="584" y="203" class="s">· the Mac has at least 5 GB of free disk</text>
+<text x="584" y="219" class="s">· nobody has woken the project meanwhile</text>
+<text x="40" y="300" class="t">Waking up: a request to a port or address, a docker command, an edited file on the Mac</text>
+<rect x="40" y="318" width="152" height="56" rx="8" class="host" />
+<text x="116.0" y="341.5" class="t" text-anchor="middle">a request arrives</text>
+<text x="116.0" y="359.5" class="s" text-anchor="middle">it is held, not lost</text>
+<rect x="207" y="318" width="152" height="56" rx="8" class="svc" />
+<text x="283.0" y="341.5" class="t" text-anchor="middle">geckon-helper</text>
+<text x="283.0" y="359.5" class="s" text-anchor="middle">all processes thaw</text>
+<path d="M193 346L206 346" class="a" marker-end="url(#m)"/>
+<rect x="374" y="318" width="152" height="56" rx="8" class="lin" />
+<text x="450.0" y="341.5" class="t" text-anchor="middle">Linux</text>
+<text x="450.0" y="359.5" class="s" text-anchor="middle">brings memory back</text>
+<path d="M360 346L373 346" class="a" marker-end="url(#m)"/>
+<rect x="541" y="318" width="152" height="56" rx="8" class="vm" />
+<text x="617.0" y="341.5" class="t" text-anchor="middle">the client gets in</text>
+<text x="617.0" y="359.5" class="s" text-anchor="middle">the answer is as usual</text>
+<path d="M527 346L540 346" class="a" marker-end="url(#m)"/>
+<rect x="708" y="318" width="152" height="56" rx="8" class="svc" />
+<text x="784.0" y="341.5" class="t" text-anchor="middle">Docker is told</text>
+<text x="784.0" y="359.5" class="s" text-anchor="middle">later, unpause</text>
+<path d="M694 346L707 346" class="a" marker-end="url(#m)"/>
+<text x="40" y="404" class="s">The order matters: Docker learns about the pause first and about the wake-up last, so docker ps and health checks stay right.</text>
+</svg>

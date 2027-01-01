@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 560" width="800" height="560" role="img">
+<title>First answer after a pause of 0.3 s, ms</title>
+<style>.card{fill:#17181D}.line{fill:#3A3D46}.mark{fill:#F5F5F7}.wall{fill:#3F434D}.roof{fill:#9A9EA9}.night{fill:#0F1014}.lamp{fill:#FFBE33}.bar{fill:#D3D5DC}.idle{fill:#757A86}.ground{fill:#24262D}.block{fill:#33363F}.fink{fill:#F5F5F7}.fsoft{fill:#A8ACB7}.fmark{fill:#F5F5F7}.fdusk{fill:#0F1014}.fdawn{fill:#A8ACB7}.fpaper{fill:#F5F5F7}.ssoft{fill:none;stroke:#A8ACB7;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.sline{fill:none;stroke:#3A3D46;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.smark{fill:none;stroke:#F5F5F7;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.slamp{fill:none;stroke:#FFBE33;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}text{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif}.b{font-weight:600}.m{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace}</style>
+
+<rect class="card" width="800" height="560" rx="16"/>
+<text class="fink b" x="40" y="56" font-size="30">First answer after a pause of 0.3 s, ms</text>
+<rect class="idle" x="40" y="80" width="24" height="24" rx="4"/>
+<text class="fink" x="76" y="101" font-size="26">macOS chooses the cores</text>
+<rect class="bar" x="420" y="80" width="24" height="24" rx="4"/>
+<text class="fink" x="456" y="101" font-size="26">geckon asks for fast ones</text>
+<text class="fink" x="40" y="162" font-size="28">The server thinks for 5 ms</text>
+<path class="idle" d="M40 180h122.606a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4h-122.606z"/>
+<text class="fink b" x="178.606" y="202" font-size="28">23</text>
+<path class="bar" d="M40 214h36.1835a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4h-36.1835z"/>
+<text class="fink b" x="92.1835" y="236" font-size="28">7.3</text>
+<text class="fink" x="40" y="300" font-size="28">The server thinks for 20 ms</text>
+<path class="idle" d="M40 318h298.752a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4h-298.752z"/>
+<text class="fink b" x="354.752" y="340" font-size="28">55</text>
+<path class="bar" d="M40 352h128.11a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4h-128.11z"/>
+<text class="fink b" x="184.11" y="374" font-size="28">24</text>
+<text class="fink" x="40" y="438" font-size="28">The server thinks for 60 ms</text>
+<path class="idle" d="M40 456h596a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4h-596z"/>
+<text class="fink b" x="652" y="478" font-size="28">109</text>
+<path class="bar" d="M40 490h375.817a4 4 0 0 1 4 4v16a4 4 0 0 1 -4 4h-375.817z"/>
+<text class="fink b" x="431.817" y="512" font-size="28">69</text>
+</svg>

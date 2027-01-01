@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 700" width="900" height="700" role="img">
+<title>The processes of geckon and the data that flows between them</title>
+<style>text{font:13px system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif}.t{font-weight:600}.s{font-size:12px}.c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;font-size:12px}.a{fill:none;stroke-width:1.5}.dash{stroke-dasharray:5 4}.halo,.svcH,.vmH,.linH,.hostH,.badH,.svcBH,.vmBH{paint-order:stroke;stroke-width:5px;stroke-linejoin:round}.bg{fill:#17181D;stroke:none}text{fill:#F5F5F7}.s{fill:#A8ACB7}.a{stroke:#F5F5F7}.h{fill:#F5F5F7}.cell{fill:#24262D}.halo{stroke:#17181D}.host{fill:#33363F;stroke:#757A86}.hostT{fill:#757A86}.hostC{stroke:#757A86}.hostH{stroke:#33363F}.svc{fill:#1D3557;stroke:#8FBAF3}.svcT{fill:#8FBAF3}.svcC{stroke:#8FBAF3}.svcH{stroke:#1D3557}.vm{fill:#1F3D31;stroke:#7FD3AF}.vmT{fill:#7FD3AF}.vmC{stroke:#7FD3AF}.vmH{stroke:#1F3D31}.lin{fill:#3A2F4D;stroke:#C9B3EE}.linT{fill:#C9B3EE}.linC{stroke:#C9B3EE}.linH{stroke:#3A2F4D}.bad{fill:#4F2319;stroke:#FF9A86}.badT{fill:#FF9A86}.badC{stroke:#FF9A86}.badH{stroke:#4F2319}.svcB{fill:#1A2A42;stroke:#8FBAF3}.svcBH{stroke:#1A2A42}.vmB{fill:#1C3229;stroke:#7FD3AF}.vmBH{stroke:#1C3229}</style>
+<defs><marker id="m" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" class="h"/></marker></defs>
+<rect width="900" height="700" rx="16" class="bg"/>
+<rect x="40" y="24" width="190" height="52" rx="8" class="host" />
+<text x="135.0" y="45.5" class="t" text-anchor="middle">docker, compose, geckon</text>
+<text x="135.0" y="63.5" class="s" text-anchor="middle">commands in a terminal</text>
+<rect x="250" y="24" width="190" height="52" rx="8" class="host" />
+<text x="345.0" y="45.5" class="t" text-anchor="middle">browser, curl, psql</text>
+<text x="345.0" y="63.5" class="s" text-anchor="middle">clients of the ports</text>
+<rect x="670" y="24" width="190" height="52" rx="8" class="host" />
+<text x="765.0" y="45.5" class="t" text-anchor="middle">editor, git, npm</text>
+<text x="765.0" y="63.5" class="s" text-anchor="middle">change files on the Mac</text>
+<rect x="494" y="26" width="12" height="12" rx="3" class="svc" />
+<text x="514" y="36" class="s">the service</text>
+<rect x="494" y="44" width="12" height="12" rx="3" class="vm" />
+<text x="514" y="54" class="s">the VM, virtual machine</text>
+<rect x="494" y="62" width="12" height="12" rx="3" class="lin" />
+<text x="514" y="72" class="s">Linux</text>
+<rect x="24" y="124" width="384" height="164" rx="8" class="svc" />
+<text x="40" y="146" class="t svcT">The service</text>
+<text x="392" y="146" class="c svcT" text-anchor="end">geckon daemon</text>
+<rect x="40" y="158" width="170" height="50" rx="8" class="cell svcC" />
+<text x="125.0" y="178.5" class="c t" text-anchor="middle">docker.rs, list.rs</text>
+<text x="125.0" y="196.5" class="s" text-anchor="middle">docker commands</text>
+<rect x="222" y="158" width="170" height="50" rx="8" class="cell svcC" />
+<text x="307.0" y="178.5" class="c t" text-anchor="middle">ports.rs, names.rs</text>
+<text x="307.0" y="196.5" class="s" text-anchor="middle">ports and *.localhost</text>
+<rect x="40" y="220" width="352" height="54" rx="8" class="cell svcC" />
+<text x="216.0" y="242.5" class="c t" text-anchor="middle">projects.rs, idle.rs, running.rs</text>
+<text x="216.0" y="260.5" class="s" text-anchor="middle">who may sleep, whom to wake and how</text>
+<rect x="460" y="158" width="190" height="50" rx="8" class="host" />
+<text x="555.0" y="178.5" class="c t" text-anchor="middle">~/.geckon/disk.img</text>
+<text x="555.0" y="196.5" class="s" text-anchor="middle">the Linux disk, one file</text>
+<rect x="670" y="158" width="190" height="50" rx="8" class="host" />
+<text x="765.0" y="178.5" class="t" text-anchor="middle">project folders</text>
+<text x="765.0" y="196.5" class="s" text-anchor="middle">/Users, /Volumes and others</text>
+<rect x="24" y="352" width="852" height="326" rx="8" class="vm" />
+<text x="40" y="374" class="t vmT">The VM</text>
+<text x="860" y="666" class="c vmT" text-anchor="end">geckon vm · libkrun, Hypervisor.framework</text>
+<rect x="40" y="388" width="190" height="50" rx="8" class="cell vmC" />
+<text x="135.0" y="408.5" class="c t" text-anchor="middle">vsock</text>
+<text x="135.0" y="426.5" class="s" text-anchor="middle">docker and helper commands</text>
+<rect x="250" y="388" width="190" height="50" rx="8" class="cell vmC" />
+<text x="345.0" y="408.5" class="c t" text-anchor="middle">net.rs, net/</text>
+<text x="345.0" y="426.5" class="s" text-anchor="middle">network card of Linux, NAT</text>
+<rect x="460" y="388" width="190" height="50" rx="8" class="cell vmC" />
+<text x="555.0" y="408.5" class="c t" text-anchor="middle">virtio/block/</text>
+<text x="555.0" y="426.5" class="s" text-anchor="middle">the disk, order of fsync</text>
+<rect x="670" y="388" width="190" height="50" rx="8" class="cell vmC" />
+<text x="765.0" y="408.5" class="c t" text-anchor="middle">share.rs, share/</text>
+<text x="765.0" y="426.5" class="s" text-anchor="middle">files of the Mac folders</text>
+<rect x="40" y="496" width="820" height="148" rx="8" class="lin" />
+<text x="54" y="518" class="t linT">Linux</text>
+<text x="846" y="630" class="c linT" text-anchor="end">guest/initrd, guest/modules</text>
+<rect x="54" y="532" width="162" height="74" rx="8" class="cell linC" />
+<text x="135.0" y="555.5" class="t" text-anchor="middle">dockerd</text>
+<text x="135.0" y="573.5" class="s" text-anchor="middle">containerd, geckon-ctl,</text>
+<text x="135.0" y="591.5" class="s" text-anchor="middle">geckon-helper</text>
+<rect x="264" y="532" width="162" height="74" rx="8" class="cell linC" />
+<text x="345.0" y="555.5" class="t" text-anchor="middle">containers</text>
+<text x="345.0" y="573.5" class="s" text-anchor="middle">Docker gives them</text>
+<text x="345.0" y="591.5" class="s" text-anchor="middle">addresses and ports</text>
+<rect x="474" y="532" width="162" height="74" rx="8" class="cell linC" />
+<text x="555.0" y="555.5" class="t" text-anchor="middle">ext4</text>
+<text x="555.0" y="573.5" class="s" text-anchor="middle">images, volumes,</text>
+<text x="555.0" y="591.5" class="s" text-anchor="middle">container layers</text>
+<rect x="684" y="532" width="162" height="74" rx="8" class="cell linC" />
+<text x="765.0" y="555.5" class="t" text-anchor="middle">the folder driver</text>
+<text x="765.0" y="573.5" class="s" text-anchor="middle">virtiofs with changes</text>
+<text x="765.0" y="591.5" class="s" text-anchor="middle">of ours</text>
+<path d="M125 76L125 156" class="a" marker-end="url(#m)"/>
+<text x="133" y="112" class="c halo">docker.sock</text>
+<path d="M424 76L424 386" class="a" marker-end="url(#m)" marker-start="url(#m)"/>
+<text x="416" y="98" class="c halo" text-anchor="end">127.0.0.1:3000</text>
+<text x="416" y="114" class="s halo" text-anchor="end">connections</text>
+<path d="M765 76L765 156" class="a" marker-end="url(#m)"/>
+<path d="M125 288L125 386" class="a" marker-end="url(#m)" marker-start="url(#m)"/>
+<text x="133" y="316" class="s halo">docker commands,</text>
+<text x="133" y="332" class="s halo">“sleep” and “wake up”</text>
+<path d="M300 288L300 386" class="a dash" marker-end="url(#m)"/>
+<text x="308" y="316" class="s halo">open ports</text>
+<text x="308" y="332" class="s halo">(descriptors)</text>
+<path d="M555 208L555 386" class="a" marker-end="url(#m)" marker-start="url(#m)"/>
+<text x="547" y="268" class="s halo" text-anchor="end">reads and writes,</text>
+<text x="547" y="284" class="s halo" text-anchor="end">F_BARRIERFSYNC</text>
+<path d="M738 208L738 386" class="a dash" marker-end="url(#m)"/>
+<text x="730" y="268" class="s halo" text-anchor="end">what has changed:</text>
+<text x="730" y="284" class="s halo" text-anchor="end">FSEvents, kqueue</text>
+<path d="M792 208L792 386" class="a" marker-end="url(#m)" marker-start="url(#m)"/>
+<text x="800" y="268" class="s halo">reads</text>
+<text x="800" y="284" class="s halo">and writes</text>
+<path d="M135 438L135 530" class="a" marker-end="url(#m)" marker-start="url(#m)"/>
+<path d="M345 438L345 530" class="a" marker-end="url(#m)" marker-start="url(#m)"/>
+<text x="353" y="470" class="s vmH">Ethernet frames</text>
+<path d="M555 438L555 530" class="a" marker-end="url(#m)" marker-start="url(#m)"/>
+<text x="563" y="470" class="s vmH">disk requests</text>
+<path d="M765 438L765 530" class="a" marker-end="url(#m)" marker-start="url(#m)"/>
+<text x="773" y="470" class="s vmH">FUSE, counters</text>
+<text x="143" y="470" class="s vmH">ports 2375, 1, 2</text>
+</svg>

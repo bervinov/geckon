@@ -1,0 +1,37 @@
+name: Something does not work
+description: A container, a port, a folder or geckon itself behaves differently from what you expect
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens and what did you expect
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How to repeat it
+      description: The commands or a small compose file. The smaller it is, the sooner it gets fixed.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS
+      description: "For example: M1, 8 GB, macOS 15.5"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Output of geckon version
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: The end of the log
+      description: "tail -30 ~/.geckon/geckon.log, or geckon.old.log if you have restarted geckon since, and hang.txt from the same folder if there is one. Look through them first: they may have names of your folders."
+      render: text
