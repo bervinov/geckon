@@ -8,7 +8,7 @@ A small server often keeps ten projects up, and people visit two of them. geckon
 
 There is no virtual machine here. geckon is one small program next to the Docker that the server already has. Your images, volumes and compose files stay as they are. If you remove geckon, everything works as before.
 
-> **This is not the whole of it yet.** It does sleep, waking and sites by name, over `http` and over [`https`](#https). There is no command yet that sends a project from your Mac to the server. We have checked it in virtual machines, on Debian 12 with Docker 29 and, all but `https`, with the kernel of Ubuntu 22.04, but not yet on a real server or with an Intel or AMD processor. And our certificates came from [an authority of our own](../tests/authority.js) and from [Pebble](https://github.com/letsencrypt/pebble), the trial server that Let's Encrypt gives to those who write such programs, not from the real one. Try it first on a server that you can do without.
+> **This is not the whole of it yet.** It does sleep, waking and sites by name, over `http` and over [`https`](#https). There is no command yet that sends a project from your Mac to the server. We have checked it in virtual machines on a Mac, on Debian 12 with Docker 29 and, all but `https`, with the kernel of Ubuntu 22.04. GitHub repeats the [check](../tests/server.sh) after every change on its own machines: Ubuntu 24.04 with Docker 28, with ARM and with Intel or AMD processors. But no real site has lived with geckon yet, and our certificates came from [an authority of our own](../tests/authority.js) and from [Pebble](https://github.com/letsencrypt/pebble), the trial server that Let's Encrypt gives to those who write such programs, not from the real one. Try it first on a server that you can do without.
 
 ## What it needs
 
@@ -194,7 +194,7 @@ Lines `name=value` in the file `/var/lib/geckon/config`. After a change run `sud
 | `names_port` | the port for sites by name, with an address if you need one: `127.0.0.1:8080`. `0` turns them off, over `https` too | `80` |
 | `https_terms` | `agree`: you agree to the terms of the authority, for Let's Encrypt [these](https://letsencrypt.org/repository/) | `https` is off |
 | `https_email` | your e-mail address, the authority gets it | `https` is off |
-| `https_port` | the port for `https`. `0` turns it off | `443` |
+| `https_port` | the port for `https`, with an address if another program has this port on some other address of the server: `203.0.113.5:443`. `0` turns it off | `443` |
 | `https_redirect` | `off`: do not send visitors from `http` to `https` | `on` |
 | `https_authority` | another authority that speaks ACME and comes over `http` to look: the address of its directory. If this server does not trust it, name its certificate in `SSL_CERT_FILE` for the service. That file must not lie in `/root` or `/home`, the service does not see them | Let's Encrypt |
 

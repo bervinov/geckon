@@ -150,7 +150,7 @@ const roles = {
 
   // Another program that has taken this port, up to the signal USR2.
   hold(port) {
-    const server = net.createServer().listen(port);
+    const server = net.createServer().listen(port, SERVER, () => print("held"));
     process.on("SIGUSR2", () => server.close());
     setInterval(() => {}, 1000);
   },
@@ -165,4 +165,6 @@ const roles = {
   // Sends a letter every few seconds.
   sender: host => setInterval(() => net.connect(28425, host, function () { this.write("QUIT\r\n"); }).on("error", () => {}).resume(), 3000),
 };
+// A visitor that gets no answer leaves after half a minute, or the whole check would wait with it.
+if (/^(from|download|handshake|many|crowd|upload)$/.test(role)) setTimeout(() => (print("SILENCE"), process.exit()), 30000).unref();
 roles[role](...rest);

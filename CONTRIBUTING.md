@@ -20,7 +20,7 @@ make install        # into ~/.local, the window into ~/Applications, another pla
 
 ```
 cargo build --release --manifest-path server/Cargo.toml
-sudo sh tests/server.sh server/target/release/geckon   # the full check, about two minutes, on a machine without other containers
+sudo sh tests/server.sh server/target/release/geckon   # the full check, two to five minutes, on a machine without other containers
 ```
 
 To build Linux yourself instead of downloading it, run `sh guest/x86/build.sh` (FEX, which runs programs for Intel, about ten

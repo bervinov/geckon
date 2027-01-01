@@ -14,7 +14,7 @@ jobs:
   # of geckon does not start here. This job builds everything, runs the tests that do not need it and packs
   # the archive. Run tests/check.sh (make check) on a real Mac before a release.
   build:
-    runs-on: macos-26
+    runs-on: xcode-27 # a Mac with macOS 27, releases are built on it too
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,4 +61,5 @@ jobs:
       - run: cargo test --locked --manifest-path server/Cargo.toml
       - name: Swap, where the memory of sleeping projects goes
         run: sudo sh -c 'fallocate -l 2G /geckon.swap && chmod 600 /geckon.swap && mkswap /geckon.swap && swapon /geckon.swap'
-      - run: sudo sh tests/server.sh server/target/release/geckon
+      # With a limit of its own: GitHub cannot stop what sudo has started, and its log would be lost.
+      - run: sudo timeout -k 10 600 sh tests/server.sh server/target/release/geckon

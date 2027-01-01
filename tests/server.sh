@@ -1,5 +1,5 @@
 #!/bin/sh
-# The full check of geckon for a server, about two minutes: sh tests/server.sh PATH-TO-GECKON
+# The full check of geckon for a server, two to five minutes: sh tests/server.sh PATH-TO-GECKON
 # Runs on Linux itself, as root, with Docker, its compose and swap. geckon puts to sleep every idle project of that Docker,
 # so the check needs a machine of its own: with other containers running it refuses to begin. It also needs the ports 80 and 443,
 # and for a while it writes names of sites into /etc/hosts. With one more word, sleep or https, it checks only this half.
@@ -34,7 +34,7 @@ visitor() { docker exec visitor node /tests/server.js "$@"; }
 ask() { visitor ask $PORT "$@"; } # "200 12 1 1766900000000": the code, milliseconds, visits, when the site was started
 word() { echo "$2" | cut -d' ' -f"$1"; }
 answers() { ask "$1" | grep -q ^200; }
-fills() { docker exec "$1" sh -c "redis-cli debug populate $2 key $3 >/dev/null; redis-cli dbsize"; } # CONTAINER KEYS SIZE
+fills() { ours exec "$1" sh -c "redis-cli debug populate $2 key $3 >/dev/null; redis-cli dbsize"; } # CONTAINER KEYS SIZE
 loaded() { [ "$(docker exec "$1" redis-cli ping)" = PONG ]; }
 heard() { docker logs "$1" 2>&1 | grep -q "$2"; }
 told() { geckon status | grep -q "$1"; }
@@ -47,7 +47,9 @@ memory() { # of a project, in MB
 }
 back() { [ "$(memory "$1")" -gt 250 ]; }
 reading() { cat /sys/kernel/mm/swap/vma_ra_enabled /proc/sys/vm/page-cluster | xargs; } # how Linux reads the swap
-gone() { [ "$(memory "$1")" -lt 25 ]; } # each container keeps its last 8 MB
+gone() { [ "$(memory "$1")" -lt 25 ]; } # each container keeps its last 8 MB, and on a slow disk the rest takes half a minute
+own() { awk '/^Rss/ { print int($2 / 1024) }' "/proc/$daemon/smaps_rollup"; } # memory of geckon itself, in MB
+slim() { [ "$(own)" -lt 20 ]; }
 limited() { [ "$(cat "$(group big-db-1)/memory.swap.max")" = 0 ]; }
 
 serve() {
@@ -178,13 +180,14 @@ sites() {
 
 falls_asleep() {
     echo "-- who falls asleep and who does not"
+    for name in hand shell shop; do ask $name.test >/dev/null; done # on a slow machine they could be asleep already
+    docker pause hand-web-1 >/dev/null
+    docker exec -d shell-web-1 sleep 1000
+    docker exec shop-cache-1 redis-cli set a kept >/dev/null
     alone stream stay $PORT long.test stream
     alone tab stay $PORT silent.test silent
     alone chat stay 28482 any socket
-    docker exec -d shell-web-1 sleep 1000
-    docker exec shop-cache-1 redis-cli set a kept >/dev/null
     same "the databases are full" "$(fills shop-cache-1 100000 500) $(fills big-db-1 2000000 64)" "100001 2000000"
-    docker pause hand-web-1 >/dev/null
     before=$(ask shop.test)
     full=$(memory shop)
     wait_for 40 asleep shop
@@ -204,12 +207,12 @@ falls_asleep() {
     has "one whose site is stopped, nobody could wake it" "$(state panel)" "stays awake: no ports to wake it by"
     has "a program with nothing but a timer, though a common web server is in its network" "$(state rounds)" "stays awake: no ports to wake it by"
 
-    wait_for 20 gone shop
+    wait_for 60 gone shop
     less "MB of $full that stay in memory" "$(memory shop)" 25
     has "status tells where the rest is" "$(state shop)" "MB of its memory is in swap"
     same "a command that is refused says why" "$(geckon sleep nobody 2>&1)" "geckon: no running project nobody"
     wait_for 5 asleep big
-    wait_for 20 gone big
+    wait_for 60 gone big
     less "MB that stay of a container that may not use swap" "$(memory big)" 25
     wait_for 10 limited # the last megabytes are still on their way
     same "after that the ban on swap is back" "$(cat "$(group big-db-1)/memory.swap.max")" 0
@@ -228,7 +231,7 @@ wakes() {
     same "it is the same program, not a new one" "$(word 4 "$after")" "$(word 4 "$before")"
     same "the database has kept its data" "$(docker exec shop-cache-1 redis-cli get a)" kept
     nap shop
-    wait_for 20 gone shop
+    wait_for 60 gone shop
     took=$(word 2 "$(ask shop.test)")
     sleep 2
     # On a disk where even this takes a second geckon is right to bring everything.
@@ -276,7 +279,7 @@ commands() {
     MARK=2 ours compose -f "$WORK/deploy.yml" up -d >"$WORK/deploy.txt" 2>&1 # a sick database would stop it halfway
     same "compose up with a new version" "$? $(docker exec deploy-web-1 printenv MARK)" "0 2"
     nap shop
-    wait_for 20 gone shop
+    wait_for 60 gone shop
     docker kill -s HUP shop-cache-1 >/dev/null # Docker resumes it to pass the signal on
     sleep 1
     less "MB in memory after a request to read the settings anew" "$(memory shop)" 50
@@ -286,7 +289,7 @@ commands() {
     wait_for 5 answers shop.test
     same "a restart of one container wakes the others" "$(word 1 "$(ask shop.test)") $(paused shop)" "200 0"
     nap shop
-    wait_for 20 gone shop
+    wait_for 60 gone shop
     docker compose -f "$WORK/shop.yml" stop >/dev/null 2>&1 & # the site takes six seconds to end
     stopping=$!
     same "its memory comes back at once when it is being stopped" "$(wait_for 5 back shop && echo yes)" yes
@@ -298,7 +301,7 @@ commands() {
     same "it starts again" "$(word 1 "$(ask shop.test)") $(docker exec shop-cache-1 redis-cli get a)" "200 kept"
     ask shop.test /all >/dev/null
     nap shop
-    wait_for 20 gone shop
+    wait_for 60 gone shop
     ours stop shop-web-1 >/dev/null
     same "stopped through the socket of geckon, it has its memory before it hears of that" \
         "$([ "$(docker logs shop-web-1 | tail -1 | cut -d: -f2)" -gt 250 ] && echo yes)" yes
@@ -342,7 +345,7 @@ leaves() {
     same "and puts the limits back" "$(cat "$limit") $(cat "$(group big-db-1)/memory.high")" "0 max"
     same "what was paused by hand stays so" "$(paused hand)" 1
     nap big
-    wait_for 20 gone big
+    wait_for 60 gone big
     sync
     echo 3 >/proc/sys/vm/drop_caches # or the memory would be back before we notice
     docker stop big-db-1 >/dev/null &
@@ -360,7 +363,7 @@ first() { # WHAT PORT PATH: how long the first answer of a sleeping site takes
     for _ in 1 2 3 4 5; do
         visitor ask "$2" shop.test /all >/dev/null
         nap shop
-        wait_for 20 gone shop
+        wait_for 60 gone shop
         sync
         echo 3 >/proc/sys/vm/drop_caches # or the memory would come back from the cache of the disk
         word 2 "$(visitor ask "$2" shop.test "$3")"
@@ -394,6 +397,8 @@ https() {
     echo "-- https: who gets a certificate"
     server=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
     export GECKON_NAMES_PORT=80 GECKON_SLEEP_AFTER=0 GECKON_HTTPS_AUTHORITY=https://localhost:28490/directory SSL_CERT_FILE=$WORK/authority.pem
+    # On some of its machines GitHub has a program of its own at another address of this port.
+    [ -z "$(ss -tlnH 'sport = :443')" ] || export GECKON_HTTPS_PORT=$server:443
     WITH="-v $WORK:/work:ro -e SERVER=$server -e NODE_EXTRA_CA_CERTS=/work/authority.pem"
     docker run -d --name authority --label geckon.check=1 --net host -v "$TESTS:/tests:ro" -v "$WORK:/work" node:22-alpine node /tests/authority.js /work >/dev/null
     docker run -d --name elsewhere --label geckon.check=1 -v "$TESTS:/tests:ro" node:22-alpine node /tests/server.js elsewhere >/dev/null
@@ -415,7 +420,9 @@ https() {
     serve
     nap shop
     nap blog
-    for name in shop www.shop blog; do wait_for 20 certified $name.test || echo "FAIL $name.test has no certificate: $(line $name.test)"; done
+    for name in shop www.shop blog; do
+        wait_for 20 certified $name.test || { echo "FAIL $name.test has no certificate: $(geckon status)"; return; } # all the rest needs them
+    done
     has "every name has its own, and status says until when" "$(line www.shop.test)" "https://www.shop.test shop-web-1, certificate until $(in_days 90)"
     has "the same for programs" "$(geckon status --json)" '"shop.test":{"trouble":null,"until":1'
     same "the authority has looked at the sites and has not woken them" "$(asked 'checked shop.test') $(paused shop) $(paused blog)" "1 1 1"
@@ -448,8 +455,8 @@ https() {
     wait_for 5 heard chat "echo hello"
     same "a WebSocket stays and wakes it" "$(docker logs chat | tail -1)" "echo hello"
     same "a thousand visitors at once" "$(visitor crowd 443 shop.test 1000)" 1000
-    sleep 3
-    less "MB of memory that geckon itself keeps after them" "$(awk '/^Rss/ { print int($2 / 1024) }' "/proc/$daemon/smaps_rollup")" 20
+    wait_for 10 slim
+    less "MB of memory that geckon itself keeps after them" "$(own)" 20
 
     echo "-- https: what may go wrong"
     break_off
@@ -507,13 +514,15 @@ https() {
     same "and the site works again" "$(code old.test)" 200
     break_off
     alone squatter hold 443
+    wait_for 10 heard squatter held
+    squatter=$(docker inspect -f '{{.State.Pid}}' squatter)
     export GECKON_HTTPS_REDIRECT=off
     serve
     wait_for 5 told "another program uses port 443"
     has "another program has the port" "$(geckon status)" "https   does not work: another program uses port 443. Stop that program, or set https_port to 0"
     same "http works meanwhile" "$(word 1 "$(over_http shop.test)")" 200
     sleep 2 # after an event of Docker geckon looks at everything once more, and here it has to come back by itself
-    kill -s USR2 "$(docker inspect -f '{{.State.Pid}}' squatter)"
+    [ "$squatter" -gt 0 ] && kill -s USR2 "$squatter" # 0 is the number of a program that has ended, and for kill it means everyone here
     wait_for 10 certified shop.test
     same "geckon takes it as soon as it is free" "$(code shop.test)" 200
     same "https_redirect=off" "$(word 1 "$(over_http shop.test)")" 200

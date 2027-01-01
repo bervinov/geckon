@@ -179,6 +179,8 @@ P
 
     # And with a running one: whatever containers write waits for some space, and the rest works.
     geckon stop >/dev/null
+    echo 1 >"$WORK/pressure" # this Mac has enough memory, whatever it thinks itself: see late below and src/pressure.rs
+    export GECKON_PRESSURE=$WORK/pressure
     geckon start >/dev/null # a start without growing
     # The site is on the same processor as the program that writes, so in the end both use a queue full of waiting writes.
     docker run -d --name live --cpuset-cpus 0 -v data:/d --tmpfs /usr/share/nginx/html -p 28612:80 nginx:alpine >/dev/null
@@ -190,6 +192,7 @@ P
 
     # What the program in the container does ($1), what works while it waits, and what it says in the end. Soon after a start
     # Linux gives back the files it has cached. If it did so now too, nginx would have to read its own code again and wait.
+    # For a Mac that is short of memory it does exactly that, since there memory matters more.
     late() {
         fill
         { docker exec live sh -c "$1" && echo done; } >"$WORK/late" 2>&1 &

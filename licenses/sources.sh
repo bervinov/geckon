@@ -4,8 +4,9 @@
 set -eu
 
 # The Alpine release is the same as in guest/build.sh: a tag in the recipe repository points to exactly these versions.
+# We take Alpine's own copy on GitHub: their GitLab turns away programs that come from GitHub's machines.
 release=3.25.1
-recipes=https://gitlab.alpinelinux.org/alpine/aports/-/archive/v$release/aports-v$release.tar.gz
+recipes=https://github.com/alpinelinux/aports/archive/refs/tags/v$release.tar.gz
 mirror=https://distfiles.alpinelinux.org/distfiles/v${release%.*}
 
 # Alpine recipe: what the archive has from it (see THIRD_PARTY.md).
@@ -19,10 +20,11 @@ work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 mkdir "$work/$name" && cd "$work/$name"
 
+curl -fsSL --retry 3 -o ../recipes.tar.gz "$recipes"
 for package in $packages; do
     echo "$package"
-    curl -fsSL --retry 3 -o ../recipe.tar.gz "$recipes?path=main/$package" && tar -xzf ../recipe.tar.gz --strip-components 2
-    [ -s "$package/APKBUILD" ] || { echo "no recipe for $package"; exit 1; }
+    tar -xzf ../recipes.tar.gz --strip-components 2 "aports-$release/main/$package" && [ -s "$package/APKBUILD" ] ||
+        { echo "no recipe for $package"; exit 1; }
     # At the end of a recipe are the checksums of all its sources. Patches lie next to it, the rest is downloaded.
     sed -n '/^sha512sums="/,/"$/p' "$package/APKBUILD" | sed 's/^sha512sums="//; s/"$//' | while read -r sum file; do
         [ -n "$sum" ] || continue

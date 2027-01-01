@@ -135,7 +135,7 @@ More: [Docker crashed, no space left, how to report a bug](docs/troubleshooting.
 
 ## How this was built
 
-Most of the code, tests and documentation here was written by Claude, an AI model made by Anthropic, in December 2026. One person set the goal and the rules, chose what to build and what to leave out, and decides what gets released. Since December 27 that person has kept all of their own projects, 31 containers, in geckon on one Mac, but has not read all of the code.
+Most of the code, tests and documentation here was written by Claude, an AI model made by Anthropic, in December 2026. The gecko was drawn by Gemini, an AI model made by Google. One person set the goal and the rules, chose what to build and what to leave out, and decides what gets released. Since December 27 that person has kept all of their own projects, 31 containers, in geckon on one Mac, but has not read all of the code.
 
 So please do not take anything here on trust. You can repeat about 480 checks in virtual machines with `make check`, the random test of the Mac folders with `cargo test` and the speed table with `python3 tests/bench.py geckon mac`. The simulated disk errors and the long runs under load are not in this repository yet. Our own part is about 15,000 lines of Rust, 2,000 of Swift for the window and 4,400 of C for Linux, not counting tests, comments and blank lines. We also change other people's code: about 3,200 lines in libkrun, its disk included ([what and why](vendor/README.md)), 2,500 in the Linux kernel ([what and at what price](guest/modules/README.md)) and 2,700 in FEX.
 

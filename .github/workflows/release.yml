@@ -15,7 +15,7 @@ permissions:
 jobs:
   # The virtual machine does not start on GitHub's Macs, see ci.yml. Run make check on a real Mac before the tag.
   release:
-    runs-on: macos-26
+    runs-on: xcode-27 # a Mac with macOS 27, the system geckon is checked on
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}

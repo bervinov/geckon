@@ -8,10 +8,7 @@ use std::{
     io::Result,
     net::{IpAddr, Shutdown, SocketAddr, TcpStream},
     ops::Deref,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering::Relaxed},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -26,13 +23,13 @@ const GREETING: Duration = Duration::from_secs(30);
 /// How many clients there may be at once: every one costs a thread and up to 200 KB of memory. server/geckon.service allows
 /// twice as many threads, so there are always some left to wake the projects.
 const MOST: usize = 2000;
-/// After so many clients have come or left it is worth looking for memory that nobody uses.
+/// After so many clients have come or left it is worth looking for memory that nobody uses. When nobody comes or leaves at the
+/// moment, a few are enough.
 const CROWD: usize = 100;
+const FEW: usize = 10;
 
 static VISITS: Mutex<Vec<Arc<Visit>>> = Mutex::new(Vec::new());
-/// How many there were when such memory was last given back, and the most at once since then.
-static BEFORE: AtomicUsize = AtomicUsize::new(0);
-static SINCE: AtomicUsize = AtomicUsize::new(0);
+static COUNT: Mutex<Count> = Mutex::new(Count::NOBODY);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -87,7 +84,8 @@ impl Visit {
         let mut all = lock(&VISITS);
         make_room(&mut all, MOST).then(|| {
             all.push(visit.clone());
-            SINCE.fetch_max(all.len(), Relaxed);
+            let mut count = lock(&COUNT);
+            count.most = count.most.max(all.len());
             Seat(visit)
         })
     }
@@ -151,19 +149,37 @@ pub fn tidy() {
     let (time, all) = (always(), lock(&VISITS));
     all.iter().filter(|visit| visit.overdue(time)).for_each(|visit| visit.close());
     let now = all.len();
-    let crowd = crowd(BEFORE.load(Relaxed), SINCE.load(Relaxed), now);
-    if crowd {
-        [&BEFORE, &SINCE].iter().for_each(|number| number.store(now, Relaxed));
-    }
     drop(all);
-    if crowd {
+    if lock(&COUNT).is_time(now) {
         give_back();
     }
 }
 
-/// Whether a crowd has come or left, or both. `before` is how many there were the last time, `most` the most at once since then.
-fn crowd(before: usize, most: usize, now: usize) -> bool {
-    most.saturating_sub(now.min(before)) >= CROWD
+/// How many clients there were, to know when to look for memory that nobody uses.
+struct Count {
+    /// When it was last given back, and the most at once since then.
+    before: usize,
+    most: usize,
+    /// A second ago.
+    last: usize,
+    /// It was given back right after a crowd, and the threads of those who had just left may still have had some.
+    early: bool,
+}
+
+impl Count {
+    const NOBODY: Count = Count { before: 0, most: 0, last: 0, early: false };
+
+    /// Asked every second: is it time to give memory back? `now` is how many there are.
+    fn is_time(&mut self, now: usize) -> bool {
+        let moved = self.most.saturating_sub(now.min(self.before)); // they have come, or left, or both
+        let crowd = moved >= CROWD;
+        let time = crowd || now == self.last && (self.early || moved >= FEW);
+        if time {
+            (self.before, self.most, self.early) = (now, now, crowd);
+        }
+        self.last = now;
+        time
+    }
 }
 
 /// The project falls asleep: its programs would not hear the next request on an old connection, or would take it for a late
@@ -268,9 +284,25 @@ mod tests {
         }
         drop((one, two, first, second, third));
         assert_eq!(ways(), Default::default());
+    }
 
-        assert!(!crowd(0, 99, 99) && crowd(0, 100, 100), "it has come");
-        assert!(crowd(0, 2000, 0) && !crowd(0, 0, 0), "it has come and left between two looks");
-        assert!(!crowd(2000, 2000, 1950) && crowd(2000, 2000, 1900) && crowd(2000, 2050, 1950), "it is leaving");
+    #[test]
+    fn a_crowd_leaves_no_memory_behind() {
+        // The most at once since a second ago, and how many there are now.
+        let looks = |looks: &[(usize, usize)]| {
+            let mut count = Count::NOBODY;
+            let look = |&(most, now): &(usize, usize)| {
+                count.most = count.most.max(most);
+                count.is_time(now)
+            };
+            looks.iter().map(look).collect::<Vec<bool>>()
+        };
+        let [yes, no] = [true, false];
+        assert_eq!(looks(&[(9, 9), (9, 9), (0, 0), (0, 0)]), [no; 4], "these are too few");
+        assert_eq!(looks(&[(99, 99), (0, 50), (0, 50), (0, 50)]), [no, no, yes, no], "not a crowd, but it is calm now");
+        assert_eq!(looks(&[(100, 100), (150, 150), (150, 150), (150, 150)]), [yes, no, yes, no], "it has come");
+        assert_eq!(looks(&[(2000, 0), (0, 0), (0, 0)]), [yes, yes, no], "it has come and left between two looks");
+        assert_eq!(looks(&[(2000, 2000), (0, 1950), (0, 1900), (2050, 1950)]), [yes, no, yes, yes], "it is leaving");
+        assert_eq!(looks(&[(1000, 1000), (0, 90), (0, 90), (0, 0), (0, 0), (0, 0)]), [yes, yes, yes, no, yes, no], "the last ninety stay");
     }
 }
