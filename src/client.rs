@@ -17,7 +17,7 @@ use std::{
 use ring::digest::{SHA256, digest};
 use serde_json::Value;
 
-use crate::{Result, home::Home};
+use crate::{Result, bundle, home::Home};
 
 /// What there is to download. The tests have a list of their own, in GECKON_CLIENT.
 const LIST: &str = include_str!("client.txt");
@@ -121,9 +121,12 @@ fn path() -> Vec<PathBuf> {
     env::var_os("PATH").iter().flat_map(env::split_paths).collect()
 }
 
-/// The folder of the geckon command.
-fn beside() -> Option<PathBuf> {
-    fs::canonicalize(env::current_exe().ok()?.parent()?).ok()
+/// The folder of the geckon command. For the one inside geckon.app it is where its link goes.
+pub fn beside() -> Option<PathBuf> {
+    match bundle::app() {
+        Some(_) => Some(env::home_dir()?.join(".local/bin")),
+        None => fs::canonicalize(env::current_exe().ok()?.parent()?).ok(),
+    }
 }
 
 fn own_plugins() -> Option<PathBuf> {
@@ -262,17 +265,21 @@ fn files(home: &Home) -> impl Iterator<Item = String> {
     files.filter_map(|file| file.file_name().into_string().ok()).filter(ours)
 }
 
-/// The folder of our docker command, if a new window would not find it there: PATH does not have the folder, or another docker
-/// comes first.
+/// The folder of our commands, if a new window would not find one of them there: PATH does not have the folder, or another
+/// docker comes first.
 pub fn unseen(home: &Home) -> Option<PathBuf> {
-    let folder = beside().filter(|folder| ours(&folder.join("docker"), home).is_some())?;
-    let first = path().into_iter().map(|folder| folder.join("docker")).find(|program| program.exists());
-    let seen = first.is_some_and(|first| fs::canonicalize(first).ok() == fs::canonicalize(folder.join("docker")).ok());
-    (!seen).then_some(folder)
+    let folder = beside()?;
+    let [docker, geckon] = ["docker", "geckon"].map(|name| folder.join(name));
+    let seen = |ours: &PathBuf| {
+        let first = path().into_iter().filter_map(|folder| Some(folder.join(ours.file_name()?))).find(|program| program.exists());
+        first.is_some_and(|first| fs::canonicalize(first).ok() == fs::canonicalize(ours).ok())
+    };
+    let unseen = ours(&docker, home).is_some() && !seen(&docker) || bundle::ours(&geckon) && !seen(&geckon);
+    unseen.then_some(folder)
 }
 
 /// A link appears with one rename, so the command is not gone even for a moment.
-fn put(file: &Path, link: &Path) -> Result {
+pub fn put(file: &Path, link: &Path) -> Result {
     let folder = link.parent().ok_or("no folder")?;
     let fresh = folder.join(format!(".geckon-{}", process::id()));
     let put = fs::create_dir_all(folder).and_then(|()| symlink(file, &fresh)).and_then(|()| fs::rename(&fresh, link));

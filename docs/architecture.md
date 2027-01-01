@@ -34,7 +34,7 @@ Two processes run, both from the same program `geckon`:
 
 The Linux inside is put together from well-known parts: kernel 7.3 with [our changes](../guest/modules/README.md), packages of Alpine and the real `dockerd`. Entirely ours are the start scripts ([guest/initrd](../guest/initrd)) and a few small programs named `geckon-*`.
 
-The window and the icon in the menu bar, `geckon.app`, are a separate program in Swift, in the folder `app`. Everything it shows it asks from the command `geckon status --json` and from Docker through `docker.sock`. geckon does not depend on it.
+The window and the icon in the menu bar, `geckon.app`, are a separate program in Swift, in the folder `app`. The app from the disk image also has the `geckon` program and the Linux files inside. Everything it shows it asks from the command `geckon status --json` and from Docker through `docker.sock`. geckon does not depend on it.
 
 The processes are connected like this:
 

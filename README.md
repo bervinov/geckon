@@ -30,17 +30,24 @@ Free and open source. Inside is the regular Docker Engine in a small Linux VM, s
 
 You need Apple silicon (M1 or later), macOS 15 or later and 3 GB of free disk space. No administrator password. You can try it next to the Docker you have now: geckon keeps its own data and leaves the rest alone.
 
+**[Download geckon.dmg](https://github.com/bervinov/geckon/releases/latest/download/geckon.dmg)** (36 MB), drag the app to Applications and open it there. Press **Start**, then **Set up docker**. Now open a new Terminal window:
+
+```sh
+docker compose up -d   # in your project, as usual
+```
+
+**Or do the same in Terminal:**
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bervinov/geckon/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 geckon start
 geckon use             # point the docker command to geckon
-docker compose up -d   # in your project, as usual
 ```
 
-- **Is the project running in another Docker now?** Stop it there first, with `docker compose stop` in its folder: two Dockers cannot open the same port, and you would go on seeing the old one. If it has data there, [copy it](docs/moving.md) before the last command.
+- **Is the project running in another Docker now?** Stop it there first, with `docker compose stop` in its folder: two Dockers cannot open the same port, and you would go on seeing the old one. If it has data there, [copy it](docs/moving.md) before you start it here.
+- **No `docker` command yet?** geckon brings it, with Compose and buildx: [Docker's own programs](docs/install.md#the-docker-command), 110 MB. It does the same if yours is a part of another app and would be gone together with it.
 - **A new window says `command not found: geckon`?** Run once: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`.
-- **No `docker` command yet?** `geckon use` brings it, with Compose and buildx: [Docker's own programs](docs/install.md#the-docker-command), 110 MB. It does the same if yours is a part of another app and would be gone together with it.
 
 **The first five minutes.** Open your site as usual, or at `http://shop.localhost` if the project is called `shop`. It can be `https://` too, [here is how](docs/addresses.md#https). Then leave it alone for 15 minutes, or do not wait:
 
@@ -52,7 +59,7 @@ geckon autostart on     # start at login: after a restart of the Mac geckon is o
 geckon use off          # point docker back to where it was
 ```
 
-[The window](docs/window.md) and the icon in the menu bar show who is asleep and how much memory came back: `open ~/Applications/geckon.app`
+[The window](docs/window.md) and the icon in the menu bar show who is asleep and how much memory came back. If you installed geckon in Terminal, open it with `open ~/Applications/geckon.app`.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/window.dark.png">
@@ -115,7 +122,6 @@ A request to a published port and back takes 31.3 µs, and 27.2 µs on the Mac i
 - Ports are reachable from this Mac only, until you turn on [`lan`](docs/addresses.md#from-your-phone). The Mac cannot reach a container at its own address, only through a port or at `NAME.localhost`.
 - Images, containers and volumes together take up to 64 GB. You can [raise](docs/settings.md#settings) this limit, but not lower it again.
 - In an office network Docker uses the [proxy](docs/settings.md#a-proxy) and the [certificates](docs/settings.md#certificates-of-your-organization) of your Mac, programs in containers only the proxy.
-- There is no signature of an Apple developer yet. If you download the archive in a browser, macOS asks you to [allow it](docs/window.md#the-first-launch).
 - A program that cannot stop on a signal (Node or Python without a SIGTERM handler) is stopped at once, not after 10 seconds, if nobody has used it in that time.
 - Do not write to one SQLite database in a Mac folder from a container and from the Mac at the same time: it can be damaged.
 - A request from another container straight to its internal address does not wake a sleeping project.

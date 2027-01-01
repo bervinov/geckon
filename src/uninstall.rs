@@ -4,13 +4,14 @@ use std::{
     fs,
     io::{IsTerminal, stdin},
     os::unix::fs::MetadataExt,
+    path::Path,
     process::Command,
 };
 
 use crate::{
-    Result, autostart, client, context,
+    Result, autostart, bundle, client, context,
     home::{FILES, Home},
-    https,
+    https, shell,
 };
 
 pub fn run(home: &Home) -> Result {
@@ -22,6 +23,8 @@ pub fn run(home: &Home) -> Result {
     }
     context::remove(home)?;
     client::remove(home)?; // after the context: it takes docker to remove that one
+    bundle::unlink()?;
+    shell::forget()?;
     if https::forget(home)? {
         println!("https is off, macOS no longer trusts its certificate");
     }
@@ -32,19 +35,26 @@ pub fn run(home: &Home) -> Result {
     remove_program()
 }
 
-/// install.sh and make install put the window there. Another app with the same name is left alone.
+/// install.sh and make install put the window there. Another app with the same name is left alone, and so is one with geckon
+/// inside: that one came from the disk image.
 fn remove_app() -> Result {
     let Some(folder) = std::env::home_dir() else { return Ok(()) };
     let app = folder.join("Applications/geckon.app");
     let about = fs::read_to_string(app.join("Contents/Info.plist")).unwrap_or_default();
-    if about.contains("<string>io.geckon.app</string>") {
-        // It keeps nothing, so an open one can simply be killed.
-        let _ = Command::new("/usr/bin/pkill").arg("-f").arg(format!("^{}/Contents/MacOS/", app.display())).status();
+    if about.contains("<string>io.geckon.app</string>") && !app.join(bundle::INSIDE).exists() {
+        close(&app);
         fs::remove_dir_all(&app)?;
-        let _ = fs::remove_file(folder.join("Library/Preferences/io.geckon.app.plist")); // where the window stood
         println!("{} is removed", app.display());
     }
     Ok(())
+}
+
+/// The window keeps nothing, so an open one can simply be killed.
+fn close(app: &Path) {
+    let _ = Command::new("/usr/bin/pkill").arg("-f").arg(format!("^{}/Contents/MacOS/", app.display())).status();
+    if let Some(folder) = std::env::home_dir() {
+        let _ = fs::remove_file(folder.join("Library/Preferences/io.geckon.app.plist")); // where the window stood
+    }
 }
 
 fn remove_data(home: &Home) -> Result {
@@ -78,6 +88,12 @@ fn remove_data(home: &Home) -> Result {
 }
 
 fn remove_program() -> Result {
+    if let Some(app) = bundle::app() {
+        // macOS keeps programs in Terminal from deleting apps. An open one would not go to the Trash either.
+        close(app);
+        println!("The last step: drag {} to the Trash", app.display());
+        return Ok(());
+    }
     let program = fs::canonicalize(std::env::current_exe()?)?;
     let share = program.with_file_name("../share/geckon");
     if program.components().any(|part| part.as_os_str() == "Cellar") {

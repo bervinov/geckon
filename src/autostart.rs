@@ -4,13 +4,13 @@ use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread::sleep,
     time::{Duration, Instant},
 };
 
-use crate::{Result, home::Home};
+use crate::{Result, bundle, home::Home};
 
 /// With this variable launchd itself is running start, and it must not be asked a second time.
 const AGENT: &str = "GECKON_AGENT";
@@ -30,7 +30,7 @@ fn file(home: &Home) -> Result<PathBuf> {
 /// ThrottleInterval: without it start right after stop waits for up to 10 seconds.
 fn service(home: &Home) -> Result<String> {
     let escape = |text: &OsStr| text.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;");
-    let (label, program) = (label(home), escape(std::env::current_exe()?.as_os_str()));
+    let (label, program) = (label(home), escape(bundle::program()?.as_os_str()));
     // Settings could be given as variables, then the service must get them too.
     let set = std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GECKON_"));
     let mut variables: BTreeMap<OsString, OsString> = set.collect();
@@ -38,6 +38,8 @@ fn service(home: &Home) -> Result<String> {
     let variables =
         variables.iter().map(|(name, value)| format!("\n        <key>{}</key><string>{}</string>", escape(name), escape(value)));
     let variables: String = variables.collect();
+    // Then System Settings show the app as the owner of the service, not the name from its signature.
+    let owner = bundle::app().map_or("", |_| "\n    <key>AssociatedBundleIdentifiers</key><string>io.geckon.app</string>");
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -48,7 +50,7 @@ fn service(home: &Home) -> Result<String> {
     <key>RunAtLoad</key><true/>
     <key>AbandonProcessGroup</key><true/>
     <key>ProcessType</key><string>Interactive</string>
-    <key>ThrottleInterval</key><integer>1</integer>
+    <key>ThrottleInterval</key><integer>1</integer>{owner}
 </dict></plist>
 "#
     ))
@@ -95,6 +97,18 @@ pub fn enable(home: &Home) -> Result {
     println!(
         "macOS will ask whether geckon may use Documents, Desktop, Downloads and the local network. Without that, containers do not see them"
     );
+    Ok(())
+}
+
+/// If the program of the service is no longer there, this one takes its place.
+pub fn follow(home: &Home) -> Result {
+    let file = file(home)?;
+    let old = fs::read_to_string(&file).unwrap_or_default();
+    let program = old.split_once("<array><string>").and_then(|(_, rest)| rest.split_once("</string>"));
+    if program.is_some_and(|(program, _)| !Path::new(&program.replace("&lt;", "<").replace("&amp;", "&")).exists()) {
+        remove(home)?;
+        fs::write(&file, service(home)?)?;
+    }
     Ok(())
 }
 

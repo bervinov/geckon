@@ -186,25 +186,28 @@ struct TroubleView: View {
     @ObservedObject var store: Store
 
     var body: some View {
-        let known = store.status?.troubles ?? []
-        if store.trouble != nil || !known.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach([store.trouble].compactMap { $0 } + known, id: \.self) { text in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Look.alarm).accessibilityHidden(true)
-                        Text(text).font(.system(size: 12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        if text == store.trouble {
-                            Button { store.trouble = nil } label: { Image(systemName: "xmark") }
-                                .buttonStyle(.borderless).accessibilityLabel("Close")
-                        }
+        if let news = store.news { card([news], "arrow.clockwise", Look.soft) }
+        let troubles = [store.trouble].compactMap { $0 } + (store.status?.troubles ?? [])
+        if !troubles.isEmpty { card(troubles, "exclamationmark.triangle.fill", Look.alarm) }
+    }
+
+    private func card(_ texts: [String], _ symbol: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(texts, id: \.self) { text in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
+                    Text(text).font(.system(size: 12)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if text == store.trouble {
+                        Button { store.trouble = nil } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.borderless).accessibilityLabel("Close")
                     }
                 }
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Look.alarm.opacity(0.10)))
-            .padding(.horizontal, 24).padding(.top, 20)
         }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(color.opacity(0.10)))
+        .padding(.horizontal, 24).padding(.top, 20)
     }
 }
 
@@ -430,7 +433,7 @@ struct PortsView: View {
     }
 }
 
-/// When there is nothing to show: geckon is off, it is starting, or there are no containers yet.
+/// When there is nothing to show: geckon is off, it is starting, or there are no containers yet. A new user comes here from the start to docker.
 struct BlankView: View {
     @ObservedObject var store: Store
 
@@ -449,16 +452,18 @@ struct BlankView: View {
     }
 
     private var state: Status.State? { store.doing[""] == .start && store.status?.state == .off ? .starting : store.status?.state }
+    private var fresh: Bool { store.status?.fresh == true }
+    /// Docker is running, but the docker command works with another one or there is no such command.
+    private var apart: Bool { store.status?.used == false }
 
     @ViewBuilder private var content: some View {
         switch state {
-        case .off:
-            Button("Turn on") { store.power(true) }
-                .buttonStyle(Pill(main: true)).keyboardShortcut(.defaultAction).disabled(store.doing[""] != nil)
+        case .off: button(fresh ? "Start" : "Turn on") { store.power(true) }.disabled(store.doing[""] != nil)
         case .starting, .preparing: ProgressView().controlSize(.small)
+        case .running where store.doing[Store.command] != nil: ProgressView().controlSize(.small)
+        case .running where apart: button("Set up docker") { store.connect() }
         case .running:
             VStack(alignment: .leading, spacing: 8) {
-                CommandView(text: "geckon use", note: "points the docker command here")
                 CommandView(text: "docker run -d --name hello nginx", note: "opens at hello.localhost")
                 CommandView(text: "docker compose up -d", note: "in the folder of your project")
             }
@@ -466,27 +471,34 @@ struct BlankView: View {
         }
     }
 
+    private func button(_ name: String, _ run: @escaping () -> Void) -> some View {
+        Button(name, action: run).buttonStyle(Pill(main: true)).keyboardShortcut(.defaultAction)
+    }
+
     private var title: String {
         switch state {
-        case .off: "Turned off"
+        case .off: fresh ? "Ready to start" : "Turned off"
         case .starting: "Starting"
         case .preparing: "The first start"
-        case .running: "No containers yet"
+        case .running: apart ? "One step left" : "No containers yet"
         case .lost: "Docker does not answer"
-        case nil: store.trouble == nil ? "" : "Something is wrong"
+        case nil: store.misplaced ? "Move the app to Applications" : store.trouble == nil ? "" : "Something is wrong"
         }
     }
 
     private var text: String {
         switch state {
+        case .off where fresh: return "The first start downloads Docker Engine and Linux packages, usually under a minute."
         case .off: return "Containers are stopped and their memory is free.\nImages and data are in place."
         case .starting: return "Usually it takes about a second. With many containers it takes longer."
         case .preparing:
             let ready = store.status?.prepared.map { " Already \(size($0))." } ?? ""
             return "Downloading Docker Engine and Linux packages, usually under a minute." + ready
-        case .running: return "Start something in Terminal, and it will appear here."
+        case .running where apart:
+            return "Point the docker command of this Mac here. If there is none, it is downloaded from Docker, 110 MB. If Terminal cannot find it, one line is added to ~/.zshrc."
+        case .running: return "Start something in a new Terminal window, and it will appear here."
         case .lost: return "The background process was killed. Turn geckon off and on again, the data is in place."
-        case nil: return ""
+        case nil: return store.misplaced ? "Drag it to the Applications folder first, then open it there." : ""
         }
     }
 }

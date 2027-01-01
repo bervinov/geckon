@@ -8,6 +8,8 @@ struct Status: Decodable, Equatable {
     enum State: String, Decodable { case off, preparing, starting, running, lost }
     var state = State.off
     var version = ""
+    var fresh: Bool?
+    var used: Bool?
     var autostart = false
     var sleepAfter = 900
     var memory = 0

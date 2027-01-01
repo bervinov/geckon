@@ -20,9 +20,11 @@ func makeWindow(_ store: Store, _ kind: NSWindow.Type = NSWindow.self, toggles: 
 
 @MainActor
 final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private let store = Store()
+    private let store: Store
     private var tray: Tray?
     private var window: NSWindow?
+
+    init(_ store: Store? = nil) { self.store = store ?? Store() }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         NSApp.mainMenu = mainMenu { [weak self] in self?.show(nil) }
@@ -39,6 +41,9 @@ final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         show(nil)
         return false
     }
+
+    /// The app that the user has to move first: while it runs, the disk image cannot be ejected.
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { store.misplaced }
 
     private func show(_ id: String?) {
         if let id { store.pick(id) }

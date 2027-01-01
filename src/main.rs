@@ -47,11 +47,13 @@ mod witness;
 
 // Commands in the terminal.
 mod autostart;
+mod bundle;
 mod client;
 mod context;
 mod debug;
 mod import;
 mod settings;
+mod shell;
 mod status;
 mod system;
 mod uninstall;
@@ -127,7 +129,8 @@ fn main() {
         ["autostart", "off"] => autostart::disable(&home),
         ["https", "on"] => https::on(&home),
         ["https", "off"] => https::off(&home),
-        ["use"] => context::on(&home),
+        ["use"] => context::on(&home, false),
+        ["use", "--path"] => context::on(&home, true),
         ["use", "off"] => context::off(&home),
         ["import", ref rest @ ..] => import::run(&home, rest),
         ["update"] => update::run(&home, "asked"),
@@ -188,6 +191,7 @@ fn start(home: &Home) -> Result {
                 return Err(format!("could not start: {reason}\nLog: {log}").into());
             }
         } else {
+            bundle::follow(home);
             system::check(home)?;
             home.create()?;
             home.link_ssh_agent();

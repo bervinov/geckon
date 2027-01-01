@@ -12,7 +12,8 @@ enum Selftest {
             ("the order of starting", order), ("numbers and words", words), ("the settings file", config), ("the command geckon", command), ("errors", troubles),
             ("frames of a log", frames), ("lines of a log", journal), ("a log on the screen", scrolling), ("the log while the window is not visible", unseen),
             ("a log with interruptions", patchy), ("the menu of the icon", menu), ("the app without its window", life), ("the About panel", about), ("the icon of the app", icon),
-            ("the window for VoiceOver", window), ("long names, 30 containers, a small window", tight),
+            ("the window for VoiceOver", window), ("the first steps of a new user", steps), ("a newer app over a running geckon", outdated),
+            ("long names, 30 containers, a small window", tight),
         ]
         for (name, test) in tests {
             let before = bad
@@ -555,6 +556,7 @@ enum Selftest {
         var place: NSRect
         /// The scroll area that it lies in.
         var inside: NSRect?
+        var press: () -> Void
     }
 
     /// Walks through the window the way VoiceOver does.
@@ -570,7 +572,10 @@ enum Selftest {
             let role = ask("accessibilityRole") as? String ?? "", said = ["Label", "Title", "Value", "Help"].map { ask("accessibility" + $0) as? String ?? "" }
             let place = (element.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue ?? .zero
             let children = ask("accessibilityChildren") as? [Any] ?? []
-            if children.isEmpty || !said[0].isEmpty { found.append(Spot(role: role, name: said[0].isEmpty ? said[1] : said[0], said: said, place: place, inside: inside)) }
+            if children.isEmpty || !said[0].isEmpty {
+                let press = { _ = element.perform(NSSelectorFromString("accessibilityPerformPress")) }
+                found.append(Spot(role: role, name: said[0].isEmpty ? said[1] : said[0], said: said, place: place, inside: inside, press: press))
+            }
             children.forEach { walk($0, role == "AXScrollArea" ? place : inside) }
         }
         window.contentView.map { walk($0, nil) }
@@ -592,6 +597,64 @@ enum Selftest {
         let before = empty(store)
         store.journal.show([])
         same([before, empty(store)], [false, true])
+    }
+
+    /// From the disk image to the docker command, each time with the one button that is needed now.
+    private static func steps() throws {
+        NSApp.setActivationPolicy(.prohibited)
+        let script = """
+        [ $1 = status ] || echo "$@" >>$0.did
+        state=off fresh=true used=false
+        ! grep -qs start $0.did || state=running fresh=false
+        ! grep -qs 'use --path' $0.did || used=true
+        echo '\(off)' | sed 's/"off",/"'$state'","fresh":'$fresh',"used":'$used',/'
+        """
+        try withExtendedLifetime(FakeDocker(Home.docker)) { try pretend(script) {
+            let did = (ProcessInfo.processInfo.environment["GECKON_BIN"] ?? "") + ".did"
+            defer { try? FileManager.default.removeItem(atPath: did) }
+            let seen = { (store: Store) -> (words: [String], buttons: [Spot]) in
+                let found = spots(makeWindow(store))
+                return (found.flatMap(\.said), found.filter { $0.role == "AXButton" && !$0.name.hasPrefix("Copy") })
+            }
+            let lost = Store(misplaced: true)
+            lost.begin()
+            lost.power(true)
+            same([seen(lost).words.contains("Move the app to Applications"), seen(lost).buttons.isEmpty, lost.asked == 0, lost.doing.isEmpty], [true, true, true, true])
+            same([lost, Store()].map { Delegate($0).applicationShouldTerminateAfterLastWindowClosed(NSApp) }, [true, false])
+
+            let store = Store()
+            store.begin()
+            wait { store.status != nil }
+            for (title, button) in [("Ready to start", "Start"), ("One step left", "Set up docker")] {
+                let now = seen(store)
+                same([now.words.contains(title) ? title : "\(now.words)"] + now.buttons.map(\.name), [title, button])
+                let before = store.status
+                now.buttons.first?.press()
+                wait { store.status != before && store.doing.isEmpty }
+            }
+            let last = seen(store)
+            same([last.words.contains("No containers yet"), last.words.contains("docker run -d --name hello nginx"), last.buttons.isEmpty], [true, true, true])
+            same(try String(contentsOfFile: did, encoding: .utf8), "start\nuse --path\n")
+            let off = Store() // this one does not ask the program, so its state stays
+            off.status = store.status
+            off.status?.state = .off
+            let end = seen(off)
+            same([end.words.contains("Turned off") ? "Turned off" : "\(end.words)"] + end.buttons.map(\.name), ["Turned off", "Turn on"])
+        } }
+    }
+
+    private static func outdated() throws {
+        let store = Store(), ours = Store.version
+        let seen = { (state: Status.State, version: String) in
+            var status = Status()
+            (status.state, status.version, status.projects) = (state, version, [])
+            store.status = status
+            return spots(makeWindow(store)).flatMap(\.said).filter { $0.contains("still running") }
+        }
+        NSApp.setActivationPolicy(.prohibited)
+        same(seen(.running, "0.0.9"), ["Version 0.0.9 is still running. Turn it off and on again to switch to \(ours)"])
+        same(seen(.running, ours) + seen(.running, "99.0.0") + seen(.off, "0.0.9"), [])
+        same([("0.10.0", "0.9.9"), ("0.9.9", "0.10.0")].map(Store.newer), [true, false])
     }
 
     /// Nothing sticks out of the window or covers its neighbor. SwiftUI itself cuts long text with an ellipsis if it gets no extra room.

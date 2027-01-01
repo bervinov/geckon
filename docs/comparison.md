@@ -45,8 +45,7 @@ Like geckon, OrbStack needs macOS 15 or later, since version 2.3.
 - the Neural Engine for ONNX models, and video decoding and encoding in hardware;
 - USB sticks in containers;
 - Rosetta for Intel images;
-- Kubernetes clusters with kind;
-- its releases are notarized by Apple.
+- Kubernetes clusters with kind.
 
 What we have not found on its pages: single projects that go to sleep and wake on a request, `https://` addresses, and copying from another Docker. It has no window, as it says itself. We have not repeated its measurements, so we do not compare speed with it.
 

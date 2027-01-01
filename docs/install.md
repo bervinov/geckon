@@ -2,25 +2,44 @@
 
 [geckon](../README.md) · [All pages](README.md)
 
-You need a Mac with Apple silicon (M1 or later) and macOS 15 or later. The first start needs 3 GB of free disk space. Keep more than 5 GB free after that: with less, projects still fall asleep, but their memory is not moved to disk. No administrator password.
+You need a Mac with Apple silicon (M1 or later) and macOS 15 or later. The first start needs 3 GB of free disk space. Keep more than 5 GB free after that: with less, projects still fall asleep, but their memory is not moved to disk.
+
+If your project is running in another Docker now, stop it there before you start it in geckon, with `docker compose stop` in its folder. If it has data there, [copy it](moving.md) first.
+
+## The app
+
+1. [Download geckon.dmg](https://github.com/bervinov/geckon/releases/latest/download/geckon.dmg), open it and drag geckon to **Applications**.
+2. Open it there. The first time macOS [asks whether you are sure](https://support.apple.com/en-us/102445).
+3. Press **Start**. The first start downloads Docker from the Alpine package mirror.
+4. Press **Set up docker**. This is [`geckon use`](#what-changes-on-your-mac): it points the `docker` command to geckon, and [brings one](#the-docker-command) if there is none.
+5. Open a new Terminal window, and `docker compose up -d` works in your project as usual.
+
+The app is signed with an Apple developer certificate and notarized: Apple has looked through it for malicious software. [SECURITY.md](../SECURITY.md#how-to-check-a-release) shows how to check both.
+
+Everything of geckon is inside the app. The button also makes the `geckon` command for Terminal, a link in `~/.local/bin`. If you move the app later, the link follows at the next start. If Terminal does not look into that folder, `~/.zshrc` gets one line, with the note `# geckon` at the end. With another shell the window tells you which folder to add to `PATH`.
+
+## In Terminal
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bervinov/geckon/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 geckon start
 geckon use             # point the docker command to geckon
-docker compose up -d   # in your project, as usual
 ```
-
-If your project is running in another Docker now, stop it there first, with `docker compose stop` in its folder. If it has data there, [copy it](moving.md) before the last command.
 
 If a new window says `command not found: geckon`, run this once: `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc`.
 
-**What the installer does.** The [installer](../install.sh) downloads the archive from GitHub, checks its SHA-256, puts the program in `~/.local` and [the window](window.md) in `~/Applications`. If you do not want the window: `curl ... | GECKON_APP=no sh`. It does not touch your Docker settings. Only `geckon use` does: it adds an ordinary Docker context called `geckon` and switches to it, and `geckon use off` switches back. If there is no `docker` command, it [brings one](#the-docker-command). The first `geckon start` downloads Docker from the Alpine package mirror.
-
-**The signature.** geckon is not signed with an Apple developer certificate yet. The command above works without one. If you download the archive in a browser instead, macOS will ask you to allow the program in System Settings, [step by step](window.md#the-first-launch). GitHub builds every archive from the code you see here, and [SECURITY.md](../SECURITY.md) shows how to check that.
+The [installer](../install.sh) downloads the archive from GitHub, checks its SHA-256, puts the program in `~/.local` and [the window](window.md) in `~/Applications`. If you do not want the window: `curl ... | GECKON_APP=no sh`. GitHub builds this archive from the code you see here, and [SECURITY.md](../SECURITY.md#how-to-check-a-release) shows how to check that. It has no signature of an Apple developer, so take it with this command: if a browser downloads it, macOS stops the program.
 
 **From source,** with Rust 1.91 or newer and the Command Line Tools: `make install`.
+
+**From Terminal to the app.** Both can be on one Mac and share their containers, but then there are two windows and two programs to update. To keep only the app, run `geckon uninstall` first and answer no to its question: images, containers and volumes stay, and the app finds them.
+
+## What changes on your Mac
+
+Neither way asks for an administrator password, unless your account may not change **Applications**: then put the app into the folder `Applications` inside your home folder. The data is in `~/.geckon`.
+
+Your Docker settings stay as they are until you press **Set up docker** or run `geckon use`. It adds an ordinary Docker context called `geckon` and switches to it. `geckon use off` switches back.
 
 ## The docker command
 
@@ -43,11 +62,9 @@ With `geckon autostart on`, geckon runs as a macOS service with permissions of i
 
 ## Update
 
-Run the command that installed it again, then:
+**The app.** Quit it, download the image again and drag the new app over the old one. Meanwhile geckon goes on running, still the old version, and the window tells you so: turn it off and on again when you have a minute.
 
-```sh
-geckon stop && geckon start
-```
+**In Terminal.** Run the command that installed it again, then `geckon stop && geckon start`.
 
 Images, volumes and containers stay.
 
@@ -74,4 +91,6 @@ The Linux kernel comes with geckon itself.
 geckon uninstall
 ```
 
-It points the `docker` command back to where it was, removes [what it has brought for it](#the-docker-command), the window and the trust in the [https](addresses.md#https) certificate, and asks before it deletes your images, containers and volumes.
+It points the `docker` command back to where it was, removes [what it has brought for it](#the-docker-command), the line in `~/.zshrc` and the trust in the [https](addresses.md#https) certificate, and asks before it deletes your images, containers and volumes.
+
+Then drag the app to the Trash, in this order: the command is a part of the app. geckon leaves this step to you, because macOS lets a program delete apps only with a permission of its own, App Management. What the installer has put on your Mac is removed without it.

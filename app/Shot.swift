@@ -77,7 +77,8 @@ enum Shot {
             if let project = one.project { labels = ["com.docker.compose.project": project, "com.docker.compose.service": one.service!] }
             return Listed(Id: one.id, Names: ["/" + one.name], Image: one.image, State: one.state, Status: one.status, Labels: labels)
         }
-        guard let status = Status.read(Data(answer.utf8)) else { fatalError("cannot read the example") }
+        guard var status = Status.read(Data(answer.utf8)) else { fatalError("cannot read the example") }
+        status.version = Store.version
         // CPU use is calculated from two answers: in the previous one every counter was lower.
         var before = status
         before.atMs -= 2000
@@ -112,8 +113,13 @@ enum Shot {
             try save(store, dark, "\(folder)/asleep-\(theme).png")
             fill(store, #"{"state": "running", "version": "0.3.0", "autostart": false, "sleep_after": 900, "memory": 545259520, "cpu_ms": 1, "at_ms": 1, "troubles": [], "projects": []}"#, list: false)
             try save(store, dark, "\(folder)/empty-\(theme).png")
+            store.status?.used = false
+            try save(store, dark, "\(folder)/docker-\(theme).png")
             fill(store, #"{"state": "off", "version": "0.3.0", "autostart": false, "sleep_after": 900, "memory": 0, "cpu_ms": 0, "at_ms": 1, "troubles": []}"#, list: false)
             try save(store, dark, "\(folder)/off-\(theme).png")
+            store.status?.fresh = true
+            try save(store, dark, "\(folder)/fresh-\(theme).png")
+            try save(Store(misplaced: true), dark, "\(folder)/move-\(theme).png")
         }
     }
 

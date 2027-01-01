@@ -22,7 +22,7 @@ SWIFT := -Osize -wmo -swift-version 5 -target arm64-apple-macosx$(MACOSX_DEPLOYM
 # build in mode 5: in mode 6 the program would also stop at such a call in the middle of its work.
 SWIFT_6 := swiftc -typecheck -swift-version 6 -target arm64-apple-macosx$(MACOSX_DEPLOYMENT_TARGET) app/*.swift
 
-.PHONY: build app test check dist sources version install clean
+.PHONY: build app test check dist dmg notarize sources version install clean
 
 build: guest/build/initrd
 	cargo build --release --locked
@@ -97,6 +97,41 @@ dist: build
 	bash tests/private.sh target/$(ARCHIVE)
 	cd target && shasum -a 256 $(ARCHIVE) >$(ARCHIVE).sha256
 	sed "s/@VERSION@/$(VERSION)/g; s/@SHA256@/$$(cut -d ' ' -f 1 target/$(ARCHIVE).sha256)/" packaging/geckon.rb >target/geckon.rb
+
+# The download for a browser: the app with geckon and its Linux files inside, and a link to drag it to. The name has no version, so
+# that the address of the latest one does not change. Without SIGN only this Mac would open the app. To sign it for others:
+#   make dmg SIGN="Developer ID Application"
+# Signed from the inside out, as Apple wants it. In both cases the program is under the same guard (hardened runtime).
+DMG := target/geckon.dmg
+INSIDE := target/dmg/geckon.app/Contents
+SIGN ?= -
+STAMP := $(if $(filter-out -,$(SIGN)),--timestamp)
+CODESIGN := codesign --force --options runtime $(STAMP) --sign "$(SIGN)"
+
+dmg: build app target/crates.txt
+	rm -rf target/dmg $(DMG)
+	mkdir -p target/dmg
+	cp -R $(APP) target/dmg
+	install -d $(INSIDE)/Helpers $(INSIDE)/Resources/linux $(INSIDE)/Resources/licenses
+	install -m 755 $(BIN) $(INSIDE)/Helpers/geckon
+	install -m 644 $(addprefix guest/build/,$(GUEST)) $(INSIDE)/Resources/linux
+	install -m 644 $(LICENSES) $(INSIDE)/Resources/licenses
+	bash tests/private.sh target/dmg # before the signature: that one has the name of the developer
+	$(CODESIGN) --identifier io.geckon --entitlements geckon.entitlements $(INSIDE)/Helpers/geckon
+	$(CODESIGN) target/dmg/geckon.app
+	ln -s /Applications target/dmg/Applications
+	hdiutil create -volname geckon -srcfolder target/dmg -format ULMO $(DMG)
+	$(if $(STAMP),codesign --force $(STAMP) --sign "$(SIGN)" $(DMG))
+
+# Apple looks through the image for malware, and its answer is attached to it. Then macOS opens the app without a warning. The
+# password goes into the keychain once: xcrun notarytool store-credentials geckon
+notarize:
+	@[ -n "$(STAMP)" ] || { echo 'Apple takes only a signed image: make notarize SIGN="Developer ID Application"'; exit 1; }
+	$(MAKE) dmg
+	xcrun notarytool submit $(DMG) --keychain-profile geckon --wait
+	xcrun stapler staple $(DMG)
+	xcrun stapler validate $(DMG)
+	spctl --assess --verbose --type open --context context:primary-signature $(DMG)
 
 # Source code of the GPL parts. It is published in the same release, next to the archive.
 sources:

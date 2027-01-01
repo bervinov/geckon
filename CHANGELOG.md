@@ -12,12 +12,13 @@
 The first public release. geckon runs Docker containers on a Mac with Apple silicon in a small Linux virtual machine.
 Projects that nobody uses fall asleep and give their memory back, and the next request wakes them.
 
-This is an early version, tested on one Mac so far: keep backups of anything you cannot recreate. Install it with the
-command from README.md. macOS stops an archive downloaded in a browser: the program is not signed with an Apple
-certificate yet.
+This is an early version, tested on one Mac so far: keep backups of anything you cannot recreate. Download geckon.dmg,
+it is signed and notarized, or install geckon with the command from README.md.
 
 What is in it:
 
+- **An app to download.** Drag geckon from the image to Applications, press Start and then Set up docker, and the
+  `docker` command works in the next Terminal window. Everything of geckon is inside this app.
 - **Sleep.** When a project has not been used for 15 minutes, geckon freezes it and moves nearly all of its memory to
   disk. Its ports and addresses stay open. The next request wakes it, and its programs go on from the same place.
 - **The regular Docker Engine.** `docker` and Compose work as usual. `geckon use` points them to geckon, and brings them

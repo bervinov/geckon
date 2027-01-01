@@ -96,6 +96,22 @@ same "the folder of another program called geckon is intact" \
     "1 1 foreign"
 rm -r "$home/.local"
 
+mkdir -p "$(dirname "$geckon")"
+ln -s /bin/ls "$geckon"
+install
+same "a link of another program called geckon is intact" "$? $(says 'another program') $(readlink "$geckon")" "1 1 /bin/ls"
+rm -r "$home/.local"
+
+whole=$work/geckon.app/Contents/Helpers/geckon
+mkdir -p "$(dirname "$geckon")" "$(dirname "$whole")"
+echo whole >"$whole"
+ln -s "$whole" "$geckon"
+install GECKON_APP=no
+same "after the app from the disk image: in place of its link comes the program, the app is intact" \
+    "$? $("$geckon" version) $(cat "$whole")" \
+    "0 geckon $version whole"
+rm -r "$home/.local"
+
 mkdir -p "$app/Contents"
 echo '<string>com.example.geckon</string>' >"$app/Contents/Info.plist"
 install

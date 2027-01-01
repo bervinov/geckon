@@ -50,21 +50,21 @@ The red button closes only the window. The app stays in the Dock and in the menu
 
 ## The first launch
 
-The installer puts the app into the `Applications` folder inside your home folder, but does not open it. Open it there, in Spotlight or with this command:
+Drag geckon from the [disk image](install.md#the-app) to **Applications** and open it there. The first time macOS [asks whether you are sure](https://support.apple.com/en-us/102445). Right from the image it does not work, and tells you so.
+
+The window then leads you to the first container:
+
+1. **Start** turns geckon on. The first start downloads Docker and takes longer than the next ones.
+2. **Set up docker** points the `docker` command to geckon, [as `geckon use` does](install.md#what-changes-on-your-mac). If this Mac has no `docker`, it is downloaded from Docker, 110 MB.
+3. Open a new Terminal window and start something. It appears in the list.
+
+[The installer](install.md#in-terminal) puts the app into the `Applications` folder inside your home folder, but does not open it. Open it there, in Spotlight or with this command:
 
 ```sh
 open ~/Applications/geckon.app
 ```
 
-**geckon has no signature of an Apple developer yet.** macOS checks the signature of programs that a browser has downloaded, so an app from the installer opens right away. If you downloaded the archive in a browser yourself, macOS says that it cannot check the app for malicious software. Then:
-
-1. Click **Done**, not **Move to Trash**.
-2. Open **System Settings** > **Privacy & Security**, scroll down and click **Open Anyway**.
-3. When the question appears again, click **Open**. After that macOS does not ask any more.
-
-Do this only with an archive from this repository. How to check that GitHub built it from this code: [SECURITY.md](../SECURITY.md).
-
-After an update quit the app and open it again: the installer does not close the old window. If it says that the previous version is still running, turn geckon off and on again.
+After an update quit the app and open it again: the old window does not close by itself. If it says that the previous version is still running, turn geckon off and on again.
 
 If you installed geckon with Homebrew, the app is in the folder of the formula: `brew info geckon` says how to open it.
 
@@ -72,4 +72,4 @@ If you installed geckon with Homebrew, the app is in the folder of the formula: 
 
 ## What the window does not have
 
-Images, volumes and networks, and a way to create a container: for them there is the `docker` command. [`geckon use`](install.md), [`geckon import`](moving.md) and most of the [settings](settings.md#settings) are in Terminal too.
+Images, volumes and networks, and a way to create a container: for them there is the `docker` command. [`geckon import`](moving.md) and most of the [settings](settings.md#settings) are in Terminal too.

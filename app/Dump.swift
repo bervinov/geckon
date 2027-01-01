@@ -7,6 +7,7 @@ import AppKit
 enum Dump {
     /// Runs this many seconds with the window open, prints what is in it, then four more with it closed: to count needless
     /// requests. A project and an action can follow: --dump 5 shop sleep. Or cover it for a while: --dump 5 shop cover.
+    /// --dump 5 geckon use presses the button that sets up the docker command.
     static func run(_ words: [String]) {
         let seconds = words.first.flatMap { Double($0) } ?? 5, store = Store()
         let wait = { RunLoop.main.run(until: Date() + $0) }
@@ -17,6 +18,7 @@ enum Dump {
             store.pick(words[1])
             let deed = words.count > 2 ? Deed(rawValue: words[2]) : nil
             if let deed, words[1] == "geckon" { store.power(deed == .start, sure: true) } else if let deed, let item = store.item { store.perform(deed, item) }
+            if words.last == "use" { store.connect() }
             if words.last == "cover" {
                 wait(1.5)
                 store.window = .covered
@@ -46,6 +48,7 @@ enum Dump {
         lines.append(["lines", "\(store.journal.journal.lines.count)"])
         if let trouble = store.trouble { lines.append(["trouble", trouble]) }
         lines += (store.status?.troubles ?? []).map { ["trouble", $0] }
+        if let news = store.news { lines.append(["news", news]) }
         for box in store.item?.boxes ?? [] {
             lines += store.journal.journal.found("", box.short).suffix(3).map { ["log", $0.source, String($0.text)] }
         }

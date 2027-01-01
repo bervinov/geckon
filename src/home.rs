@@ -18,11 +18,12 @@ pub const FILES: [&str; 22] = [
     "https.crt", "initrd", "probe", "bin",
 ];
 
-/// The kernel and the initrd. An installed program has them in ../share/geckon, one built in the project in guest/build,
-/// and they can lie right next to it. The project path is not built in: it has the name of whoever built it.
+/// The kernel and the initrd. An installed program has them in ../share/geckon, one inside geckon.app in its Resources, one
+/// built in the project in guest/build, and they can lie right next to it. The project path is not built in: it has the name of
+/// whoever built it.
 pub fn guest() -> Result<PathBuf> {
     let program = fs::canonicalize(std::env::current_exe()?)?;
-    let near = ["../share/geckon", "../../guest/build", "."].map(|path| program.with_file_name(path));
+    let near = ["../share/geckon", "../Resources/linux", "../../guest/build", "."].map(|path| program.with_file_name(path));
     let found = near
         .iter()
         .find(|folder| folder.join("initrd").exists())

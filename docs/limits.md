@@ -14,7 +14,6 @@ This is an early version, tested on one Mac so far: M4 Pro, 24 GB. Keep backups 
 - **Intel images** (`linux/amd64`) run through QEMU, which is slow. [`intel=fex`](settings.md#images-for-intel) is faster, but new, so it is off until you ask for it.
 - **No Kubernetes, no Linux machines, no graphics processor in containers.**
 - **Files of volumes** are not visible in Finder. To look inside: `docker run --rm -it -v VOLUME:/data alpine`. To copy files out of a container: `docker cp`.
-- **No signature of an Apple developer yet.** If you download the archive in a browser, macOS asks you to [allow it](window.md#the-first-launch).
 - **Start at login.** With `geckon autostart on`, geckon runs as a macOS service with permissions of its own: macOS may ask whether it can use the local network, other disks and folders such as Documents or Desktop. Say yes, or containers will not reach other computers in your network or projects in those places.
 
 ## Network

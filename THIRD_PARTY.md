@@ -13,6 +13,9 @@ archive also carries other people's programs under their own licenses. This file
 The texts are in `share/geckon/licenses`: `crates.txt` has every crate with its license, `linux.txt` has the notices
 of the Linux programs, `fex.txt` those of FEX, and `GPL-2.0.txt` and `LGPL-2.1.txt` are the GNU licenses.
 
+The app from `geckon.dmg` carries the same files: the program in `Contents/Helpers`, Linux in `Contents/Resources/linux`
+and the texts in `Contents/Resources/licenses`.
+
 ## Source code
 
 The complete source code of the parts under the GPL, LGPL and MPL is in `geckon-VERSION-sources.tar`. It is published

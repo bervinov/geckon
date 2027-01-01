@@ -82,8 +82,11 @@ Only the latest release gets fixes.
 - Docker trusts the certificates that the administrator of this Mac has added, so that `docker pull` works behind a gateway
   that checks https traffic. Whoever has the key of such a certificate can change the images you pull, as well as any site
   you open on this Mac. `certificates=off` in `~/.geckon/config` turns this off. What you have trusted yourself is not passed on.
-- `geckon.app` asks only the program `geckon` and the Docker socket on this Mac. It has no signature of an Apple developer yet. If
-  you turn geckon on from the window, macOS takes geckon for a part of the app and asks for permissions in its name.
+- `geckon.app` asks only the program `geckon` and the Docker socket on this Mac. If you turn geckon on from the window, macOS
+  takes geckon for a part of the app and asks for permissions in its name.
+- The app from `geckon.dmg` and the program inside it are signed with the certificate of an Apple developer and run under the
+  hardened runtime: macOS does not let other programs put code into them. The program has one entitlement,
+  `com.apple.security.hypervisor`, the right to start a virtual machine. The archive that `install.sh` takes has neither.
 - A program in Terminal has the permissions of Terminal, and so does geckon. With `geckon autostart on` it is a service of
   macOS with its own ones: macOS asks you before containers can use Documents, Desktop, Downloads, external and network
   disks or connect to other computers in your local network.
@@ -150,15 +153,27 @@ from the same mirror when you call it for the first time. The mirror sees what a
 files you take. The list of packages is signed, and every package is checked against it with the keys of Alpine Linux that
 come with geckon. geckon does not look for new versions of itself.
 
-`geckon use` connects to download.docker.com and github.com, only when you run it and only if this Mac has no `docker` command,
-Compose or buildx of its own. It takes four files of Docker there, the addresses and their SHA-256 are in `src/client.txt`, and
-refuses a file with any other sum.
+`geckon use`, or **Set up docker** in the window, connects to download.docker.com and github.com, only when you ask for it and
+only if this Mac has no `docker` command, Compose or buildx of its own. It takes four files of Docker there, the addresses and
+their SHA-256 are in `src/client.txt`, and refuses a file with any other sum.
 
 ## How to check a release
 
-Every archive has a `.sha256` file next to it, and `install.sh` compares them. GitHub also signs where and from which
-commit the archive was built. The installer does not keep the archive, so to check it, download it once more. You need
-[gh](https://cli.github.com), signed in to GitHub:
+`geckon.dmg` is made on the Mac of the developer, because the key of the signature is there and does not go to GitHub. Apple
+looks through every image before it agrees to attach its answer (notarization). macOS checks both when you open the app. To see
+it yourself:
+
+```
+codesign --verify --deep --strict --verbose=2 /Applications/geckon.app
+spctl --assess --verbose=2 /Applications/geckon.app
+```
+
+The second line must end with `source=Notarized Developer ID`. This tells who has signed the app and that nobody has changed it
+since, but not which commit it was built from.
+
+For the archive it is the other way round. It has no signature of an Apple developer, but GitHub builds it and signs where and
+from which commit. Every archive has a `.sha256` file next to it, and `install.sh` compares them. The installer does not keep
+the archive, so to check it, download it once more. You need [gh](https://cli.github.com), signed in to GitHub:
 
 ```
 gh release download v0.3.0 --repo bervinov/geckon --pattern '*-macos-arm64.tar.gz'

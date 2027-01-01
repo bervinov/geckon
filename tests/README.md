@@ -12,10 +12,11 @@ This is the full check of geckon. It starts real virtual machines, containers an
 | `tests/check.sh` | What geckon promises, on real virtual machines. The checks are split into groups, see the table below | The built program and window, the `docker` command, `node`, `python3` and internet |
 | `make check` | Builds geckon and the window, then runs `make test`, `tests/use.sh` and `tests/check.sh`. Takes 10-15 minutes | All of the above |
 | `tests/install.sh` | Installing, updating and removing. Instead of GitHub the check uses its own server on this Mac | The archive from `make dist` |
+| `tests/dmg.sh` | The disk image, the way a new user goes: copy the app out of it, **Start**, **Set up docker**, and `docker` in a new Terminal window. Everything in its own home folder. Where there are no virtual machines, only the image, the signature and the first screen | The image from `make dmg` and internet |
 | `tests/server.sh` | [geckon for a server](../docs/server.md): who falls asleep and who does not, what wakes a project, whether its memory leaves and comes back, who gets a certificate for `https` and what happens if there is none. It measures the first answer too. Takes two to five minutes, with the word `sleep` or `https` at the end only one half of it | A Linux machine without running containers, root, free ports 80 and 443, Docker with Compose, 1 GB of swap and the program built there |
 | `tests/bench.py` | Nothing. It measures speed: geckon next to another Docker or to the Mac itself | `python3` and the `docker` command, and `node` to compare with the Mac |
 
-Of these commands GitHub runs `make test`, `tests/use.sh`, `tests/install.sh` and, on Linux, `tests/server.sh`. The Macs at GitHub are virtual machines themselves and cannot run another one inside. That is why `make check` needs a real Mac. They are also too slow for the tests of `due.rs`, which watch the clock to the millisecond, so `make test` leaves these out there.
+Of these commands GitHub runs `make test`, `tests/use.sh`, `tests/install.sh`, the first part of `tests/dmg.sh` and, on Linux, `tests/server.sh`. The Macs at GitHub are virtual machines themselves and cannot run another one inside. That is why `make check` needs a real Mac. They are also too slow for the tests of `due.rs`, which watch the clock to the millisecond, so `make test` leaves these out there.
 
 ## One group
 
@@ -27,7 +28,7 @@ tests/check.sh names lan
 
 Groups named in one command run at the same time. Without names `check.sh` runs all of them, in four rounds. Each group has its own virtual machine, its own temporary folder and its own copy of the disk. Do not run two checks at once: they use the same ports on the Mac.
 
-Three variables help:
+Three variables help, `tests/dmg.sh` knows the first one too:
 
 - `GECKON_CHECK_DISK=file`: the images are downloaded once and stay in this file.
 - `GECKON_CHECK_MIRROR=folder`: packages for the groups `update` and `return` stay here. Create the folder first.
@@ -94,7 +95,8 @@ The helpers check nothing by themselves, a group calls them.
 | `authority.js` | Gives certificates as Let's Encrypt does, and refuses some of them | `server.sh` |
 | `use.sh` | Checks `geckon use`, `geckon https` and `geckon uninstall` | `make check` and GitHub |
 | `install.sh` | Checks installing from the archive | GitHub and you |
-| `private.sh` | Looks in the release archive for traces of whoever built it: name, email, home folder | `make dist` |
+| `dmg.sh` | Checks the disk image | GitHub and you |
+| `private.sh` | Looks in the release archive and in the disk image for traces of whoever built them: name, email, home folder | `make dist` and `make dmg` |
 | `bench.py` | Measures the speed of two Dockers in turn | you |
 | `m1.c` | With this library any Mac behaves like an M1: the virtual machine gets fewer addresses | you |
 | `steps.sh` | Interrupts the change of Docker before each of its steps. Runs in a container | `return` |

@@ -58,7 +58,8 @@ impl Projects {
                 "sleeps_in": left, "stays_awake": reason, "containers": containers.collect::<Vec<_>>(),
             })
         });
-        let mut all = json!({ "projects": list.collect::<Vec<_>>(), "sites_trouble": lock(&self.links)["trouble"] });
+        let version = env!("CARGO_PKG_VERSION");
+        let mut all = json!({ "version": version, "projects": list.collect::<Vec<_>>(), "sites_trouble": lock(&self.links)["trouble"] });
         if cfg!(target_os = "linux") {
             all["certificates"] = lock(&self.links)["certificates"].clone();
         }

@@ -14,6 +14,7 @@ make app            # the window, target/geckon.app
 make test           # tests that need no virtual machine, seconds
 make check          # the full check with virtual machines, 10-15 minutes, needs docker, node, python3 and internet
 make install        # into ~/.local, the window into ~/Applications, another place: make install PREFIX=/path
+make dmg            # target/geckon.dmg, the download: an app with all of geckon inside
 ```
 
 [geckon for a server](docs/server.md) is another program from the same `src`. It is built on Linux, with Rust and a C compiler:
@@ -105,5 +106,13 @@ changes to the Linux kernel in `guest/modules`.
    `HOME=/tmp/try PATH=/usr/bin:/bin /tmp/try/bin/geckon use` downloads all four.
 2. `make check` and `make dist` on a real Mac, then try the archive from `target` on a clean account.
 3. `git tag v0.3.0 && git push origin v0.3.0`. GitHub builds a draft of the release.
-4. Look at the draft and publish it. The source code archive (`geckon-*-sources.tar`) must stay in the release: the GPL requires it.
-5. Copy `geckon.rb` from the release into the `Formula` folder of the Homebrew tap.
+4. Make the disk image from the same commit, sign it and let Apple look through it, usually for a few minutes:
+   `make notarize SIGN="Developer ID Application"`. Then `tests/dmg.sh`, and `gh release upload v0.3.0 target/geckon.dmg`.
+   - The certificate is called Developer ID Application, the account holder of the Apple Developer Program makes it. If there are
+     two in the keychain, give the number from `security find-identity -v -p codesigning` instead of the name.
+   - Once, before the very first image: `xcrun notarytool store-credentials geckon`. It asks for the Apple ID, the number of the
+     team and an app-specific password from account.apple.com, and keeps them in the keychain.
+   - If Apple refuses, `xcrun notarytool log ID --keychain-profile geckon` says why, the ID is in the output.
+5. Look at the draft and publish it. The source code archive (`geckon-*-sources.tar`) must stay in the release: the GPL requires
+   it. The image must be there too: the Download link leads to the latest release.
+6. Copy `geckon.rb` from the release into the `Formula` folder of the Homebrew tap.

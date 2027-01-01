@@ -36,10 +36,18 @@ enum Home {
         return (parts[0].trimmingCharacters(in: .whitespaces), parts[1].trimmingCharacters(in: .whitespaces))
     }
 
-    /// Where the geckon command is: the one now running, or else where install.sh, make install and Homebrew put it.
+    /// The app from the disk image has the geckon command in itself.
+    private static let inside = Bundle.main.bundlePath + "/Contents/Helpers/geckon"
+
+    /// The app was opened right in the disk image, or in Downloads, and then macOS runs a copy of it somewhere else (App Translocation).
+    /// Nothing can be written in such a place, and sooner or later it is gone. geckon must not start from there.
+    static let misplaced = FileManager.default.fileExists(atPath: inside) && (inside.contains("/AppTranslocation/")
+        || (try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly == true)
+
+    /// Where the geckon command is: the one now running, the one in this app, or else where install.sh, make install and Homebrew put it.
     static func program() -> String? {
         let environment = ProcessInfo.processInfo.environment
-        let usual = [user + "/.local/bin/geckon", "/opt/homebrew/bin/geckon", "/usr/local/bin/geckon"]
+        let usual = [inside, user + "/.local/bin/geckon", "/opt/homebrew/bin/geckon", "/usr/local/bin/geckon"]
         return ([environment["GECKON_BIN"], working()].compactMap { $0 } + usual).first(where: FileManager.default.isExecutableFile)
     }
 

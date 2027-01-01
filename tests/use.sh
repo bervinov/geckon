@@ -338,6 +338,78 @@ ln -s "$work/big.img" "$data/disk.img"
 answer yes
 same "the disk moved away by a link is deleted too" "$(says 'the data is deleted') $(ls "$work" | grep -c big)" "1 0"
 
+# geckon inside geckon.app, as it comes in the disk image. The button of the window runs use --path, and after that Terminal
+# finds everything. zsh here is the real one, only without the settings of this Mac in /etc.
+rm -rf "$HOME" "$DOCKER_CONFIG" && mkdir -p "$HOME" "$DOCKER_CONFIG"
+app=$HOME/Applications/geckon.app local=$HOME/.local/bin zshrc=$HOME/.zshrc
+inside=$app/Contents/Helpers/geckon
+mkdir -p "$app/Contents/Helpers" "$app/Contents/Resources/linux"
+cp target/release/geckon "$inside" && touch "$app/Contents/Resources/linux/initrd"
+echo "<string>io.geckon.app</string>" >"$app/Contents/Info.plist"
+printf '#!/bin/sh\nPATH=%s\nexec /bin/zsh -f -c "[ ! -e %s ] || . %s; $2"\n' "$none" "$zshrc" "$zshrc" >"$work/zsh"
+chmod +x "$work/zsh"
+terminal() { env -i HOME="$HOME" "$work/zsh" -ilc "$1" 2>&1 | sed "s|$HOME|~|g" | xargs; }
+button() { PATH=$none SHELL=${1:-$work/zsh} "$inside" use --path >"$work/out" 2>&1; }
+
+printf 'echo hello\nalias a=b' >"$zshrc"
+button
+same "the button of the window: docker, and the links lead into the app" \
+    "$? $(ls "$local" | xargs) $(lead "$local/geckon") $(docker context show)" \
+    "0 docker docker-compose docker-credential-osxkeychain geckon ./home/Applications/geckon.app/Contents/Helpers/geckon geckon"
+same "a new window finds both commands" \
+    "$(says 'Open a new Terminal window') $(terminal 'command -v docker geckon; geckon version')" \
+    "1 hello ~/.local/bin/docker ~/.local/bin/geckon geckon $(make -s version)"
+button
+same "once more: no second line" "$? $(says 'already works') $(grep -c '# geckon$' "$zshrc") $(says 'new Terminal window')" "0 1 1 0"
+
+echo 'export DOCKER_HOST=unix:///x.sock' >>"$zshrc"
+button
+same "Terminal has a DOCKER_HOST of its own" "$? $(says 'its own DOCKER_HOST.*Remove it')" "1 1"
+printf 'echo hello\nalias a=b\n' >"$work/mine"
+
+"$inside" autostart on >/dev/null
+service=$(cat "$HOME"/Library/LaunchAgents/*.plist)
+"$local/geckon" autostart on >/dev/null
+same "the service is the same from the link and from the app" \
+    "$(grep -c "<string>$inside</string>" <<<"$service") $(grep -c 'AssociatedBundleIdentifiers.*io.geckon.app' <<<"$service") $(diff <(echo "$service") "$HOME"/Library/LaunchAgents/*.plist)" \
+    "1 1 "
+
+# The start ends at the wrong setting, so nothing really runs here.
+moved="$HOME/My & apps/geckon.app" && mkdir "$HOME/My & apps" && mv "$app" "$moved"
+GECKON_CPUS=none "$moved/Contents/Helpers/geckon" start >/dev/null 2>&1
+same "the app was moved: after the next start the command and the service lead to its new place" \
+    "$(lead "$local/geckon") $(grep -c '/My &amp; apps/geckon.app/Contents/Helpers/geckon</string><string>start' "$HOME"/Library/LaunchAgents/*.plist)" \
+    "./home/My & apps/geckon.app/Contents/Helpers/geckon 1"
+touch "$work/stamp" && GECKON_CPUS=none "$local/geckon" start >/dev/null 2>&1
+same "and the start after that leaves them alone" "$(find "$HOME/Library/LaunchAgents" "$local" -newer "$work/stamp" | wc -l | tr -d ' ')" 0
+mv "$moved" "$app" && rmdir "$HOME/My & apps" && GECKON_CPUS=none "$inside" start >/dev/null 2>&1
+
+mv "$zshrc" "$work/dotfiles" && ln -s "$work/dotfiles" "$zshrc"
+sed -i '' /DOCKER_HOST/d "$work/dotfiles"
+geckon=$local/geckon
+run uninstall </dev/null
+same "uninstall takes the links and the line away, the app is up to the user" \
+    "$? $(ls "$local" "$HOME/Library/LaunchAgents" | grep -c 'geckon\|docker') $(says "drag $app to the Trash") $(ls "$inside")" \
+    "0 0 1 $inside"
+same "the other settings of zsh are as they were, and the link to them too" "$(diff "$zshrc" "$work/mine" 2>&1) $(lead "$zshrc")" " ./dotfiles"
+
+chmod 444 "$work/dotfiles"
+button
+same "the settings cannot be changed: it says which folder to add" "$? $(says "Add this folder to PATH.*$local")" "1 1"
+rm "$zshrc"
+button /bin/bash
+same "another shell: the same advice, and no settings for zsh" "$? $(says "Add this folder to PATH.*$local") $(ls -A "$HOME" | grep -c zshrc)" "1 1 0"
+
+rm "$local/geckon"
+echo mine >"$local/geckon"
+button
+"$inside" uninstall </dev/null >/dev/null 2>&1
+same "another geckon in ~/.local/bin is left alone" "$(cat "$local/geckon") $(ls "$local")" "mine geckon"
+geckon=$work/prefix/bin/geckon
+install
+run uninstall </dev/null
+same "uninstall of geckon from the archive does not touch the app from the disk image" "$? $(ls "$inside")" "0 $inside"
+
 # A new file in the geckon folder must be added to FILES, or uninstall will leave it behind. geckon for a server has a folder
 # of its own.
 names() { grep -oE '"[^"]+"' | sort -u; }

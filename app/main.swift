@@ -4,8 +4,9 @@
 //   --selftest        checks of the logic
 //   --shot FOLDER     pictures of the window for the README
 //   --icon FOLDER DRAWING FACE    the app icon from icon.svg and face.svg, iconutil makes .icns from this folder
-//   --dump SECONDS [PROJECT [start|stop|sleep|wake|cover]]    live with an open window and print what would be in it.
-//                     The project geckon is geckon itself: start turns it on, stop turns it off. cover hides the window for a while
+//   --dump SECONDS [PROJECT [start|stop|sleep|wake|cover|use]]    live with an open window and print what would be in it.
+//                     The project geckon is geckon itself: start turns it on, stop turns it off, use sets up the docker command.
+//                     cover hides the window for a while
 
 // Tests and screenshots are in the program itself: without Xcode there is no XCTest, and this checks what users get.
 

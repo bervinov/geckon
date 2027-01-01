@@ -8,13 +8,17 @@ use std::{
     process::{Command, Stdio},
 };
 
-use crate::{Result, client, home::Home};
+use crate::{Result, bundle, client, home::Home, shell};
 
 const NAME: &str = "geckon";
 /// For docker these variables take precedence over the context.
 const OVERRIDES: [&str; 2] = ["DOCKER_HOST", "DOCKER_CONTEXT"];
 
-pub fn on(home: &Home) -> Result {
+/// With `path` Terminal is made to find the commands, see shell.rs.
+pub fn on(home: &Home, path: bool) -> Result {
+    if path {
+        shell::follow();
+    }
     if let Err(error) = client::bring(home) {
         if client::find("docker").is_none() {
             return Err(error);
@@ -43,7 +47,12 @@ pub fn on(home: &Home) -> Result {
         docker(&["context", "use", NAME])?;
         println!("docker now works with geckon in every window. To switch back to {before}: geckon use off");
     }
-    for name in OVERRIDES.into_iter().filter(|name| env::var(name).is_ok_and(|value| value != address(home) && value != NAME)) {
+    bundle::link()?;
+    let set = OVERRIDES.into_iter().filter(|name| env::var(name).is_ok_and(|value| value != address(home) && value != NAME));
+    if path {
+        return shell::show(home, &set.collect::<Vec<_>>());
+    }
+    for name in set {
         println!("But {name} is set in this window, and docker follows it. Remove it: unset {name}");
     }
     if let Some(folder) = client::unseen(home) {
@@ -78,6 +87,11 @@ pub fn remove(home: &Home) -> Result {
         docker(&["context", "rm", NAME])?;
     }
     Ok(())
+}
+
+/// Does the docker command work with geckon? Whether there is a docker at all is another question.
+pub fn used() -> bool {
+    client::settings()["currentContext"] == NAME
 }
 
 /// A hint after the start if the docker command does not work with geckon yet.

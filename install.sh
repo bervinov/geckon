@@ -42,9 +42,9 @@ main() {
     version=${version#v}
     case $version in [0-9]*.[0-9]*) ;; *) fail "no release found at $SITE" ;; esac
 
-    # Another program may have the same name, we do not touch files that are not ours.
+    # Another program may have the same name, we do not touch files that are not ours. A link to the one inside geckon.app is.
     for place in "$PREFIX/share/geckon" "$PREFIX/bin/geckon"; do
-        [ ! -e "$place" ] || [ -e "$PREFIX/share/geckon/initrd" ] ||
+        [ ! -e "$place" ] || [ -e "$PREFIX/share/geckon/initrd" ] || readlink "$place" | grep -q '/Contents/Helpers/geckon$' ||
             fail "$place belongs to another program. Choose another folder: curl ... | PREFIX=/path sh"
     done
     app=$HOME/Applications/geckon.app

@@ -4,8 +4,10 @@
 //!
 //! - `state`: off; preparing, the first start is downloading Docker; starting, Docker does not answer yet, or any more;
 //!   running; lost, the background process was killed, geckon stop and geckon start help
-//! - `version`; `docker`, the path of the Docker socket; `autostart`, whether it starts at login; `sleep_after`, after
-//!   how many seconds without requests to fall asleep, 0 is only by hand
+//! - `version` of what is running, after an update this may still be the previous one; `docker`, the path of the Docker socket;
+//!   `autostart`, whether it starts at login; `sleep_after`, after how many seconds without requests to fall asleep, 0 is only
+//!   by hand
+//! - `fresh`: there has been no first start yet; `used`: the docker command works with geckon, see geckon use
 //! - `memory`: the memory of both processes in bytes, as in Activity Monitor
 //! - `cpu_ms`: how much CPU time they have used since the start; `at_ms`: what time it was. Two answers give the load:
 //!   the difference of `cpu_ms` divided by the difference of `at_ms` is a share of one core. The same for containers
@@ -32,7 +34,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{Result, autostart, docker_ready, home::Home, http, https, settings, usage, witness};
+use crate::{Result, autostart, context, docker_ready, home::Home, http, https, settings, usage, witness};
 
 /// Memory and CPU time of the background process and the virtual machine together.
 pub fn spent(home: &Home) -> (u64, Duration) {
@@ -52,6 +54,7 @@ pub fn json(home: &Home) -> Value {
     let mut troubles = if on { warnings(home) } else { Vec::new() };
     let mut answer = json!({
         "version": env!("CARGO_PKG_VERSION"), "state": state, "docker": home.docker(),
+        "fresh": !home.disk().exists(), "used": context::used(),
         "autostart": autostart::enabled(home), "sleep_after": home.sleep_after(),
         "memory": memory, "cpu_ms": cpu.as_millis() as u64,
         "at_ms": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64,

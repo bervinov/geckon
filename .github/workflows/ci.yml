@@ -11,8 +11,8 @@ permissions:
 
 jobs:
   # GitHub's Macs are virtual machines themselves and cannot run another one inside, so the virtual machine
-  # of geckon does not start here. This job builds everything, runs the tests that do not need it and packs
-  # the archive. Run tests/check.sh (make check) on a real Mac before a release.
+  # of geckon does not start here. This job builds everything, runs the tests that do not need it and packs the
+  # archive and the disk image. Run tests/check.sh (make check) and tests/dmg.sh on a real Mac before a release.
   build:
     runs-on: xcode-27 # a Mac with macOS 27, releases are built on it too
     timeout-minutes: 30
@@ -33,6 +33,8 @@ jobs:
       - run: make dist
       - run: bash tests/use.sh
       - run: bash tests/install.sh
+      - run: make dmg
+      - run: bash tests/dmg.sh
 
   # The eight small programs for Linux are kept built in git, next to their sources. This job builds them again and
   # compares every byte. If they all differ at once, Alpine has probably updated its compiler: run the same command,

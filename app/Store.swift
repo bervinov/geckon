@@ -20,6 +20,10 @@ final class Store: ObservableObject {
     let journal = LogStore()
     /// An action has failed. Without this the user would not learn about it when there is no window.
     var failed: (() -> Void)?
+    /// The app has to be moved first (see Home.misplaced), and until then it asks and does nothing.
+    let misplaced: Bool
+
+    init(misplaced: Bool = Home.misplaced) { self.misplaced = misplaced }
 
     /// The window is closed, not visible (minimized, behind another window, on another desktop) or visible.
     enum Window { case closed, covered, visible }
@@ -59,9 +63,20 @@ final class Store: ObservableObject {
         case (_, .running): asleep == 0 ? "running" : "running, \(asleep) asleep"
         case (_, .off): "off"
         case (_, .lost): "needs a restart"
-        case (_, nil): trouble == nil ? "…" : Home.program() == nil ? "not found" : "not answering"
+        case (_, nil): misplaced ? "not in Applications" : trouble == nil ? "…" : Home.program() == nil ? "not found" : "not answering"
         }
     }
+
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+
+    /// A newer app was put into the place of the old one, and the old geckon does not stop by itself.
+    var news: String? {
+        guard on, let status, Self.newer(Self.version, status.version) else { return nil }
+        return "Version \(status.version) is still running. Turn it off and on again to switch to \(Self.version)"
+    }
+
+    /// 0.10 is newer than 0.9.
+    static func newer(_ one: String, _ other: String) -> Bool { one.compare(other, options: .numeric) == .orderedDescending }
 
     func begin() {
         watchFolder()
@@ -96,6 +111,7 @@ final class Store: ObservableObject {
     }
 
     func refresh() {
+        guard !misplaced else { return }
         guard !asking else { return again = true }
         (asking, again, last, asked) = (true, false, Date(), asked + 1)
         let needList = stale
@@ -245,6 +261,12 @@ final class Store: ObservableObject {
         perform("autostart", on ? .start : .stop) { try Geckon.command(["autostart", on ? "on" : "off"]) }
     }
 
+    /// The docker command works with us from now on. If this Mac has none, it is downloaded.
+    func connect() {
+        perform(Self.command, .start) { try Geckon.command(["use", "--path"]) }
+    }
+    static let command = "the docker command" // no project has such a name
+
     func sleepAfter(_ seconds: Int) {
         do {
             try Home.set("sleep_after", String(seconds))
@@ -254,7 +276,7 @@ final class Store: ObservableObject {
     }
 
     private func perform(_ id: String, _ deed: Deed, _ work: @escaping @Sendable () throws -> Void) {
-        guard doing[id] == nil else { return }
+        guard doing[id] == nil, !misplaced else { return }
         (doing[id], trouble) = (deed, nil)
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let done = Result(catching: work)
