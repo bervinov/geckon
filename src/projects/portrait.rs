@@ -1,7 +1,8 @@
 //! What docker inspect and lists of containers say about a sleeping one. To Docker it is paused and unhealthy, and programs
 //! decide from that what to do: DDEV refuses to run a command in it or starts the whole site anew, and supabase status ends
 //! with an error. But everybody can use the container, the first request wakes it. So geckon describes it as it was before it
-//! fell asleep. Only the words for people stay: docker ps prints "Up 5 minutes (Paused)".
+//! fell asleep. Only the words for people stay: docker ps prints "Up 5 minutes (Paused)". Until the first healthcheck after
+//! the wake-up Docker still calls it unhealthy, and that is corrected too.
 
 use std::io::Read;
 
@@ -15,7 +16,7 @@ const HEALTH: [&str; 2] = [r#""Health":{"Status":"unhealthy","#, r#""Health":{"S
 const LARGEST: u64 = 64 << 20;
 
 /// By id, and whether the container was healthy.
-type Sleepers = HashMap<String, bool>;
+pub type Sleepers = HashMap<String, bool>;
 
 impl Projects {
     /// The answer to docker inspect of a sleeping container or to a request for a list. None: the request is about something else,
@@ -27,30 +28,62 @@ impl Projects {
             return None;
         }
         let ask = |path: &str| {
-            let mut text = String::new();
-            http::open(&self.home.vm_docker(), "GET", path, "").ok()?.take(LARGEST).read_to_string(&mut text).ok()?;
-            (text.len() < LARGEST as usize).then_some(text)
+            let mut answer = Vec::new();
+            http::open(&self.home.vm_docker(), "GET", path, "").ok()?.take(LARGEST).read_to_end(&mut answer).ok()?;
+            (answer.len() < LARGEST as usize).then_some(answer)
         };
         if what == "json" {
+            self.inform_all(); // others may have just woken up, and Docker does not know it yet
             let wider = with_paused(path);
-            return list(&ask(wider.as_deref().unwrap_or(path))?, &sleepers, wider.is_some());
+            let mut answer = ask(wider.as_deref().unwrap_or(path))?;
+            self.mend(&mut answer, &mut String::new());
+            return list(&answer, &self.and_since(sleepers), wider.is_some());
         }
         let all = self.all();
         let healthy = sleepers.get(&container(&all, what.strip_suffix("/json")?)?.1.id)?;
-        Some(inspect(&ask(path)?, *healthy))
+        Some(inspect(&String::from_utf8(ask(path)?).ok()?, *healthy))
     }
 
-    /// The same for a list that Docker has already sent.
-    pub fn portray(&self, text: String) -> String {
-        let sleepers = self.sleepers();
-        if sleepers.is_empty() { text } else { list(&text, &sleepers, false).unwrap_or(text) }
+    /// The same for a list that Docker has already sent. `sleepers` slept before it was asked.
+    pub fn portray(&self, text: String, sleepers: Sleepers) -> String {
+        let sleepers = self.and_since(sleepers);
+        if sleepers.is_empty() { text } else { list(text.as_bytes(), &sleepers, false).unwrap_or(text) }
     }
 
     /// Those that a person has paused are not ours.
-    fn sleepers(&self) -> Sleepers {
+    pub fn sleepers(&self) -> Sleepers {
         let all = self.all();
         let asleep = all.iter().filter(|project| project.asleep.load(SeqCst)).flat_map(|project| &project.containers);
         asleep.filter(|c| !c.by_hand.load(SeqCst)).map(|c| (c.id.clone(), c.healthy.load(SeqCst) > 0)).collect()
+    }
+
+    /// While Docker was answering, some may have woken up and others fallen asleep. Its answer may be from before or after.
+    fn and_since(&self, mut sleepers: Sleepers) -> Sleepers {
+        sleepers.extend(self.sleepers());
+        sleepers
+    }
+
+    /// After a pause Docker considers a container unhealthy until the next healthcheck has passed, and compose up refuses
+    /// to start those that depend on it. The container fell asleep healthy, so we answer that until this check. `container`
+    /// is the one the previous piece of the answer was about.
+    pub fn mend(&self, piece: &mut [u8], container: &mut String) {
+        if self.recovering() {
+            mend(piece, container, |id| self.rested(id));
+        }
+    }
+}
+
+/// The length of the answer does not change: spaces take the extra room.
+fn mend(piece: &mut [u8], container: &mut String, rested: impl Fn(&str) -> bool) {
+    const SICK: [(&[u8], &[u8]); 2] = [(br#""Status":"unhealthy""#, br#""Status":"healthy"  "#), (br#"(unhealthy)""#, br#"(healthy)"  "#)];
+    for at in 0..piece.len() {
+        if let Some(id) = piece[at..].strip_prefix(b"\"Id\":\"") {
+            *container = String::from_utf8_lossy(id.split(|&byte| byte == b'"').next().unwrap_or_default()).into_owned();
+        } else if let Some((sick, well)) = SICK.iter().find(|(sick, _)| piece[at..].starts_with(sick))
+            && rested(container)
+        {
+            piece[at..at + sick.len()].copy_from_slice(well);
+        }
     }
 }
 
@@ -61,8 +94,8 @@ fn inspect(text: &str, healthy: bool) -> String {
 }
 
 /// `running`: those that a person has paused are not wanted.
-fn list(text: &str, sleepers: &Sleepers, running: bool) -> Option<String> {
-    let mut list: Value = serde_json::from_str(text).ok()?;
+fn list(answer: &[u8], sleepers: &Sleepers, running: bool) -> Option<String> {
+    let mut list: Value = serde_json::from_slice(answer).ok()?;
     let asleep = |container: &Value| sleepers.get(container["Id"].as_str()?).filter(|_| container["State"] == "paused");
     let containers = list.as_array_mut()?;
     containers.retain(|container| !running || container["State"] != "paused" || asleep(container).is_some());
@@ -109,6 +142,24 @@ mod tests {
     }
 
     #[test]
+    fn health_right_after_a_sleep() {
+        let (well, sick) = ("a".repeat(64), "b".repeat(64));
+        let list = |state: &str| {
+            format!(r#"[{{"Id":"{well}","Status":"Up 2 minutes ({state}}},{{"Id":"{sick}","Status":"Up 2 minutes (unhealthy)"}}]"#)
+        };
+        let info = |state: &str| format!(r#"{{"Id":"{well}","State":{{"Health":{{"Status":"{state},"FailingStreak":0}}}}}}"#);
+        for (before, after) in [(list("unhealthy)\""), list("healthy)\"  ")), (info("unhealthy\""), info("healthy\"  "))] {
+            let (mut data, mut container) = (before.into_bytes(), String::new());
+            mend(&mut data, &mut container, |id| id == well);
+            assert_eq!(String::from_utf8(data).unwrap(), after);
+        }
+        // The id of the container came in the previous chunk.
+        let (mut data, mut container) = (br#""Status":"unhealthy","FailingStreak":0"#.to_vec(), well.clone());
+        mend(&mut data, &mut container, |id| id == well);
+        assert_eq!(data, br#""Status":"healthy"  ,"FailingStreak":0"#);
+    }
+
+    #[test]
     fn a_list_with_sleeping_containers() {
         let one =
             |id: &str, state: &str, health: &str| json!({"Id": id, "State": state, "Health": {"Status": health}, "Status": "Up (Paused)"});
@@ -127,11 +178,11 @@ mod tests {
             one("by-hand", "paused", "unhealthy"),
             json!({"Id": "well", "State": "running"}),
         ];
-        let seen = |running| serde_json::from_str::<Value>(&list(&text.to_string(), &sleepers, running).unwrap()).unwrap();
+        let seen = |running| serde_json::from_str::<Value>(&list(text.to_string().as_bytes(), &sleepers, running).unwrap()).unwrap();
         assert_eq!(seen(false), json!(wanted));
         wanted.remove(3);
         assert_eq!(seen(true), json!(wanted), "only the running ones were asked for");
-        assert_eq!(list(r#"{"message":"client version is too old"}"#, &sleepers, false), None);
+        assert_eq!(list(br#"{"message":"client version is too old"}"#, &sleepers, false), None);
     }
 
     #[test]

@@ -133,13 +133,14 @@ impl List {
         let path = plain(request).filter(|_| self.on)?;
         projects.inform_all();
         if projects.recovering() {
-            return None; // mend in src/docker.rs still corrects such answers
+            return None; // such an answer needs more corrections (see mend in src/projects/portrait.rs)
         }
+        let sleepers = projects.sleepers();
         let look = self.look()?;
         let kept = lock(&self.kept).get(path).cloned();
         if let Some(kept) = kept.filter(|kept| kept.mark == look.mark) {
             if let Some((head, body)) = self.again(&kept, look.clock) {
-                return Some(client.write_all(whole(&head, &projects.portray(body)).as_bytes()).is_ok());
+                return Some(client.write_all(whole(&head, &projects.portray(body, sleepers)).as_bytes()).is_ok());
             }
             lock(&self.kept).remove(path); // or every docker ps would wait for a busy container again
         }
@@ -148,7 +149,7 @@ impl List {
             return None;
         }
         let (list, path) = (self.clone(), path.to_string());
-        let heard = client.write_all(whole(&head, &projects.portray(body.clone())).as_bytes()).is_ok();
+        let heard = client.write_all(whole(&head, &projects.portray(body.clone(), sleepers)).as_bytes()).is_ok();
         spawn(move || _ = list.keep(path, &look, &body));
         Some(heard)
     }

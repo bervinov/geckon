@@ -109,8 +109,8 @@ impl Conversation {
         let mut container = String::new();
         let heard = copy(&mut guest, &mut client, |chunk| {
             lock(&self.leaving).take(); // Docker answers when the container has already finished
-            if self.describes.load(SeqCst) && self.projects.recovering() {
-                mend(chunk, &mut container, |id| self.projects.rested(id));
+            if self.describes.load(SeqCst) {
+                self.projects.mend(chunk, &mut container);
             }
         });
         if !heard {
@@ -348,22 +348,6 @@ fn plain(request: &mut [u8]) {
     }
 }
 
-/// After a pause Docker considers a container unhealthy until the next healthcheck has passed, and compose up refuses
-/// to start those that depend on it. The container fell asleep healthy, so we answer that until this check. The length
-/// of the answer does not change: spaces take the extra room. `container` is the one the previous chunk was about.
-fn mend(data: &mut [u8], container: &mut String, rested: impl Fn(&str) -> bool) {
-    const SICK: [(&[u8], &[u8]); 2] = [(br#""Status":"unhealthy""#, br#""Status":"healthy"  "#), (br#"(unhealthy)""#, br#"(healthy)"  "#)];
-    for at in 0..data.len() {
-        if data[at..].starts_with(b"\"Id\":\"") {
-            *container = String::from_utf8_lossy(&data[at + 6..data.len().min(at + 70)]).into_owned();
-        } else if let Some((sick, well)) = SICK.iter().find(|(sick, _)| data[at..].starts_with(sick))
-            && rested(container)
-        {
-            data[at..at + sick.len()].copy_from_slice(well);
-        }
-    }
-}
-
 /// The container that the request tells to finish. SIGKILL lets nothing be saved, so it does not count.
 fn stopped<'a>(method: &str, path: &'a str) -> Option<&'a str> {
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
@@ -439,24 +423,6 @@ mod tests {
     };
 
     use super::*;
-
-    #[test]
-    fn health() {
-        let (well, sick) = ("a".repeat(64), "b".repeat(64));
-        let list = |state: &str| {
-            format!(r#"[{{"Id":"{well}","Status":"Up 2 minutes ({state}}},{{"Id":"{sick}","Status":"Up 2 minutes (unhealthy)"}}]"#)
-        };
-        let info = |state: &str| format!(r#"{{"Id":"{well}","State":{{"Health":{{"Status":"{state},"FailingStreak":0}}}}}}"#);
-        for (before, after) in [(list("unhealthy)\""), list("healthy)\"  ")), (info("unhealthy\""), info("healthy\"  "))] {
-            let (mut data, mut container) = (before.into_bytes(), String::new());
-            mend(&mut data, &mut container, |id| id == well);
-            assert_eq!(String::from_utf8(data).unwrap(), after);
-        }
-        // The id of the container came in the previous chunk.
-        let (mut data, mut container) = (br#""Status":"unhealthy","FailingStreak":0"#.to_vec(), well.clone());
-        mend(&mut data, &mut container, |id| id == well);
-        assert_eq!(data, br#""Status":"healthy"  ,"FailingStreak":0"#);
-    }
 
     /// The project web, already asleep. Docker here answers everything with a healthy container.
     fn asleep(name: &str) -> (std::path::PathBuf, Shortcuts, Arc<Projects>, String) {

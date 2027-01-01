@@ -143,9 +143,13 @@ impl Fake {
             return Some(format!("HTTP/1.0 200 -\r\n\r\n{}", json!({"ContainerID": container})));
         }
         if path.contains("/containers/json?") {
-            let state = |c: &Value| if self.paused.contains(c["Id"].as_str().unwrap()) { "paused" } else { "running" };
-            let list = containers(20).as_array().unwrap().iter().map(|c| json!({"Id": c["Id"], "State": state(c)})).collect::<Value>();
-            return Some(format!("HTTP/1.0 200 -\r\n\r\n{list}"));
+            // After a pause Docker calls a container unhealthy until the next healthcheck. The id comes first in its answers.
+            let one = |i: usize| {
+                let [state, text] = if self.paused.contains(&format!("id{i}")) { ["paused", "Paused"] } else { ["running", "unhealthy"] };
+                let health = r#""Health":{"Status":"unhealthy","FailingStreak":1}"#;
+                format!(r#"{{"Id":"id{i}","State":"{state}","Status":"Up 2 minutes ({text})",{health}}}"#)
+            };
+            return Some(format!("HTTP/1.0 200 -\r\n\r\n[{}]", (0..20).map(one).collect::<Vec<_>>().join(",")));
         }
         let (name, action) = path.split_once("/containers/")?.1.split_once('/')?;
         let id = name.replacen('c', "id", 1); // docker inspect goes with the name that the person has typed
@@ -337,6 +341,26 @@ fn questions_about_sleeping_containers_are_answered_here() {
     assert!(asked("GET", "/containers/c4/json"));
     assert_eq!(states("all=1"), [19, 1]);
     assert_eq!(states(&format!("filters={}", http::encode(r#"{"status":{"running":true}}"#))), [19, 0]);
+    fs::remove_dir_all(&projects.home.0).unwrap();
+}
+
+#[test]
+fn a_list_tells_a_woken_container_from_sleeping_ones() {
+    let (projects, big, fake) = project("list");
+    projects.ready(&big);
+    let mut list = containers(20);
+    list[19]["Labels"]["com.docker.compose.project"] = "small".into();
+    list[19]["NetworkSettings"]["Networks"] = json!({"small": {"IPAddress": "172.19.0.2"}});
+    projects.update(&list);
+    let [big, small] = ["big", "small"].map(|name| projects.find(name).unwrap());
+    assert!(projects.sleep(&big) && projects.sleep(&small));
+    projects.ready(&small);
+    lock(&fake).paused.insert("id19".into()); // we have woken it ourselves, and Docker has not heard of it yet
+    *lock(&small.behind) = true;
+    let list = projects.portrait("GET", "/containers/json?all=1").unwrap();
+    let count = |text: &str| list.matches(text).count();
+    assert_eq!((count(r#""State":"running""#), count("(Paused)"), count("unhealthy")), (20, 19, 0), "{list}");
+    assert!(lock(&fake).paused.len() == 19 && big.asleep.load(SeqCst));
     fs::remove_dir_all(&projects.home.0).unwrap();
 }
 

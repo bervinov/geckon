@@ -58,7 +58,7 @@ print("compared", len(used))' "$out" "$WORK/used.txt"
         "$(awk -F'\t' '$1 == "container" { print $2, $3 }' "$out" | sort)" \
         "$(
             docker ps -a --format '{{.Names}} {{.State}} {{.Status}}' |
-                awk '{ print $1, /\(Paused\)$/ ? "asleep" : $2 == "running" ? $2 : "stopped" }' |
+                awk '{ print $1, ($0 ~ /\(Paused\)$/ ? "asleep" : $2 == "running" ? $2 : "stopped") }' |
                 sort
         )"
     same "ports as in docker ps" \

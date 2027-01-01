@@ -182,7 +182,8 @@ falls_asleep() {
     echo "-- who falls asleep and who does not"
     for name in hand shell shop; do ask $name.test >/dev/null; done # on a slow machine they could be asleep already
     docker pause hand-web-1 >/dev/null
-    docker exec -d shell-web-1 sleep 1000
+    docker exec shell-web-1 sleep 1000 >/dev/null 2>&1 & # somebody sits in it until the container is gone
+    docker exec -d plain-web-1 sleep 1000
     docker exec shop-cache-1 redis-cli set a kept >/dev/null
     alone stream stay $PORT long.test stream
     alone tab stay $PORT silent.test silent
@@ -194,7 +195,7 @@ falls_asleep() {
     wait_for 5 asleep plain
     wait_for 5 asleep silent
     same "an idle project, all its containers" "$(paused shop)" 2
-    same "a project that is open only by name" "$(paused plain)" 1
+    same "a project that is open only by name, and docker exec -d has left a program in it" "$(paused plain)" 1
     same "a visitor who has got the answer and keeps the connection does not hold it" "$(paused silent)" 1
     same "that connection is closed, or the next request on it would be late" "$(docker logs tab | xargs)" "open closed"
     has "a long answer holds the project" "$(state long)" "stays awake: 127.0.0.1 is connected to long-web-1"
