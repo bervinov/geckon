@@ -40,7 +40,9 @@ pub fn check(home: &Home) -> Result {
         )
         .into());
     }
-    if number(c"kern.hv_support") == Some(0) {
+    // Inside a virtual machine this number is 0, and macOS 15 does not even have it there.
+    let inside = number(c"kern.hv_vmm_present") == Some(1);
+    if number(c"kern.hv_support").map_or(inside, |able| able == 0) {
         return Err("this Mac cannot run virtual machines. Inside another virtual machine geckon does not work".into());
     }
     for (name, least, most) in NUMBERS {

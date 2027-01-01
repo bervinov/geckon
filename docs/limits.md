@@ -9,6 +9,7 @@ This is an early version, tested on one Mac so far: M4 Pro, 24 GB. Keep backups 
 ## Mac and Linux
 
 - **Mac.** Apple silicon only. We have tried it on an M4 Pro and on no other chip.
+- **macOS.** 15 or later. Containers have run on macOS 27 only. On 15 and 26 we have started just the program and its window, on GitHub's Macs, which cannot run a virtual machine.
 - **A plain M1 or M2** (not Pro, Max or Ultra) has too few address bits to show Linux the whole disk. Linux sees the first 50 GB or so and reads 4 KB from there in about half a microsecond, beyond them in about three. The [short way for `fsync`](speed.md#about-fsync) is off, because we have not tried it there, so databases wait longer at every commit. We have only imitated such a chip on our M4 Pro so far, the numbers are from there too.
 - **Intel images** (`linux/amd64`) run through QEMU, which is slow. [`intel=fex`](settings.md#images-for-intel) is faster, but new, so it is off until you ask for it.
 - **No Kubernetes, no Linux machines, no graphics processor in containers.**

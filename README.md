@@ -22,7 +22,7 @@ After a long sleep the first answer takes 0.15-0.5 s, on a very busy Mac usually
 
 Free and open source. Inside is the regular Docker Engine in a small Linux VM, so the `docker` command and Compose [work as usual](docs/moving.md#what-works-as-usual). The kernel is Linux 7.3.11 with [our own changes](guest/modules/README.md).
 
-> **This is an early version**, tested on one Mac so far (M4 Pro, 24 GB, macOS 27). It should run on any other Mac with Apple silicon, and on macOS 15 and 26, but nobody has tried it there yet. Keep backups of anything you cannot recreate. If something breaks, [here is what to do](#if-something-does-not-work).
+> **This is an early version**, tested on one Mac so far (M4 Pro, 24 GB, macOS 27). It should run on any other Mac with Apple silicon, and on macOS 15 and 26, but nobody has run containers there yet. Keep backups of anything you cannot recreate. If something breaks, [here is what to do](#if-something-does-not-work).
 
 [All pages](docs/README.md): [install](docs/install.md) · [moving from another Docker](docs/moving.md) · [the window](docs/window.md) · [sleep](docs/sleep.md) · [files on your Mac](docs/files.md) · [inside a container](docs/inside.md) · [addresses, https and phone](docs/addresses.md) · [commands and settings](docs/settings.md) · [speed](docs/speed.md) · [comparison](docs/comparison.md) · [limits](docs/limits.md) · [if something does not work](docs/troubleshooting.md) · [a Linux server](docs/server.md)
 
