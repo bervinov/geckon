@@ -44,6 +44,13 @@ The virtual machine does not start on GitHub's Macs, so CI only builds geckon, c
 **paste its last lines into the pull request**: how many checks passed, which failed, the version of macOS and the model of
 the Mac. If you could not run it, say so, and we will.
 
+## Translations
+
+The short README in other languages is in [docs/i18n](docs/i18n). Claude translated it, and nobody who grew up with Chinese,
+Japanese or Korean has read it yet, so corrections are welcome, even of a single word. To add a language, copy one of these
+files, translate it from the English README and add a link to the row of languages in all of them. Numbers and links stay
+as they are. Everything else in this project is in English only.
+
 ## Where things are
 
 How it all works, with pictures: [docs/architecture.md](docs/architecture.md). Here is what to open first.

@@ -7,10 +7,10 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>geckon: Docker projects on your Mac that sleep until you need them</title>
-<meta name="description" content="Keep every project up. The ones you are not using go to sleep, give their memory back to macOS and wake on the first request. Free and open source.">
+<meta name="description" content="A free, open-source alternative to Docker Desktop and OrbStack for Macs with Apple silicon. Projects you are not using go to sleep, give their memory back and wake on the first request.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="geckon: Docker projects on your Mac that sleep until you need them">
-<meta property="og:description" content="Keep every project up. The ones you are not using go to sleep, give their memory back to macOS and wake on the first request. Free and open source.">
+<meta property="og:description" content="A free, open-source alternative to Docker Desktop and OrbStack. Projects you are not using go to sleep, give their memory back and wake on the first request.">
 <meta property="og:image" content="https://raw.githubusercontent.com/bervinov/geckon/main/docs/preview.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
@@ -82,6 +82,8 @@ p code { padding: .12em .35em; border-radius: 5px; background: var(--chip); colo
 .top nav { display: flex; gap: clamp(1rem, 3vw, 2rem); }
 .top nav a { padding-block: .6rem; white-space: nowrap; }
 .top nav a:hover { text-decoration: underline; }
+.top nav .grab { padding: .6rem 1.1rem; margin-block: -.1rem; border-radius: 2rem; background: var(--text); color: var(--bg); }
+.top nav .grab:hover { background: var(--soft); text-decoration: none; }
 .top .name { font: 800 1.625rem/1 var(--round); letter-spacing: -.02em; }
 
 /* Top of the page. The gecko climbs the wall next to the text, its tail almost touches the window.
@@ -196,7 +198,7 @@ figcaption { margin-top: 1rem; color: var(--soft); font-size: .9375rem; }
   .said i { display: none; }
 }
 @media (max-width: 30rem) {
-  .top nav a[href="#how"] { display: none; }
+  .top nav a[href="#how"], .top nav .grab { display: none; } /* the big button is right below */
   .cmd { grid-template-columns: minmax(0, 1fr); padding: 1rem 1.125rem 1.125rem; }
   .cmd button { justify-self: start; }
 }
@@ -220,13 +222,14 @@ figcaption { margin-top: 1rem; color: var(--soft); font-size: .9375rem; }
 <a href="#how">How it works</a>
 <a href="#questions">Questions</a>
 <a href="https://github.com/bervinov/geckon">GitHub</a>
+<a class="grab" href="https://github.com/bervinov/geckon/releases/latest/download/geckon.dmg">Download</a>
 </nav>
 </header>
 <div class="in pitch" id="main">
 <h1>Leave all your projects up</h1>
 <p class="lead">geckon runs Docker containers on your Mac. The projects you are not using go to sleep and wake on the first request.</p>
 <p class="go"><a class="get" href="https://github.com/bervinov/geckon/releases/latest/download/geckon.dmg">Download for Mac</a> <a class="button" href="https://github.com/bervinov/geckon">GitHub</a> <a href="#how">How it works</a></p>
-<p class="fine">Free, Apache-2.0. Apple silicon, macOS 15 or later. Early version, keep backups.</p>
+<p class="fine">A free, open-source alternative to Docker Desktop and OrbStack. Apple silicon, macOS 15 or later. Early version, keep backups.</p>
 <p class="fine">Or in Terminal:</p>
 <div class="cmd">
 <code>curl -fsSL https://raw.githubusercontent.com/<wbr>bervinov/geckon/<wbr>main/install.sh | sh</code>
@@ -348,7 +351,11 @@ figcaption { margin-top: 1rem; color: var(--soft); font-size: .9375rem; }
 </section>
 
 <footer class="in foot">
+<a href="https://github.com/bervinov/geckon/releases/latest/download/geckon.dmg">Download</a>
 <a href="https://github.com/bervinov/geckon">GitHub</a>
+<a href="https://github.com/bervinov/geckon/blob/main/docs/README.md">Documentation</a>
+<a href="https://github.com/bervinov/geckon/releases">All versions</a>
+<a href="https://github.com/bervinov/geckon/issues">Report a problem</a>
 <a href="https://github.com/bervinov/geckon/blob/main/LICENSE">License</a>
 <p>geckon is not affiliated with Docker, Inc., Orbital Labs or Apple. Docker is a trademark of Docker, Inc.</p>
 </footer>

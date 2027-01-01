@@ -1,6 +1,6 @@
 # geckon: all pages
 
-[geckon](../README.md)
+[geckon](../README.md) · [Download for Mac](https://github.com/bervinov/geckon/releases/latest/download/geckon.dmg) · [geckon.io](https://geckon.io)
 
 **To begin with**
 
@@ -33,5 +33,7 @@
 - [CONTRIBUTING.md](../CONTRIBUTING.md): how to build geckon and where things are
 - [SECURITY.md](../SECURITY.md): what is protected and what is not
 - [CHANGELOG.md](../CHANGELOG.md)
+
+**In other languages,** the short version: [简体中文](i18n/README.zh-CN.md) · [日本語](i18n/README.ja.md) · [한국어](i18n/README.ko.md) · [Русский](i18n/README.ru.md)
 
 The pictures on these pages are drawn by [img/draw.py](img/draw.py) and [img/architecture.py](img/architecture.py), those of the window by the app itself.
