@@ -156,11 +156,12 @@ function serve() {
       order.status = "processing";
       print("processing", order.name);
       setTimeout(() => {
-        const from = Date.now() - (order.name.startsWith("behind.") ? 80 * DAY : 3600_000);
-        order.chain = chain(order.request.key, [order.name.replace(/^mixed/, "other")], from, from + 90 * DAY);
+        const from = Date.now() - (order.name.startsWith("behind.") ? 80 * DAY : 3600_000), until = from + 90 * DAY;
+        order.chain = chain(order.request.key, [order.name.replace(/^mixed/, "other")], from, until);
         order.status = "valid";
         order.tired = order.name.startsWith("slow.");
         print("issued", order.name);
+        print("until", order.name, new Date(until).toISOString().slice(0, 10));
       }, order.name.startsWith("slow.") ? 5000 : 300);
       return { place: `${HERE}/order/${order.id}`, body: show(order) };
     },

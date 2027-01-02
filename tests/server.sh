@@ -385,6 +385,10 @@ over_http() { visitor ask 80 "$@" | cut -d' ' -f1,3-; }
 opens() { over_http "$1" | grep -q ^200; }
 code() { word 1 "$(visitor ask 443 "$@")"; }
 in_days() { date -u -d "@$(($(date +%s) + $1 * 86400))" +%Y-%m-%d; }
+# The last day of the certificate by the words of the authority. Like a real one, it counts from an hour ago, so for an hour
+# after midnight that is not the day in 90 days.
+ends() { docker logs authority 2>&1 | sed -n "s/^until $1 //p" | tail -1 | grep . || echo "a day that the authority has not named"; }
+renewed() { told "$1 .*certificate until $(ends "$1")"; }
 leads() { # ADDRESS NAMES...: what DNS does on the internet
     echo "$@" >>/etc/hosts
 }
@@ -424,7 +428,7 @@ https() {
     for name in shop www.shop blog; do
         wait_for 20 certified $name.test || { echo "FAIL $name.test has no certificate: $(geckon status)"; return; } # all the rest needs them
     done
-    has "every name has its own, and status says until when" "$(line www.shop.test)" "https://www.shop.test shop-web-1, certificate until $(in_days 90)"
+    has "every name has its own, and status says until when" "$(line www.shop.test)" "https://www.shop.test shop-web-1, certificate until $(ends www.shop.test)"
     has "the same for programs" "$(geckon status --json)" '"shop.test":{"trouble":null,"until":1'
     same "the authority has looked at the sites and has not woken them" "$(asked 'checked shop.test') $(paused shop) $(paused blog)" "1 1 1"
     same "it knows whom to write to" "$(asked 'account mailto:owner@shop.test')" 1
@@ -472,7 +476,7 @@ https() {
     has "it does not see the site" "$(line unseen.test)" "127.0.0.1: Invalid response from http://unseen.test/.well-known/acme-challenge/"
     has "it sends a certificate for another name" "$(line mixed.test)" "has sent something that is not a certificate for this name"
     has "its clock or ours is wrong" "$(line behind.test)" \
-        "the new one is good only until $(in_days 10), and by the clock of this server it is $(in_days 0). Check the clock. We try again in 23 h"
+        "the new one is good only until $(ends behind.test), and by the clock of this server it is $(in_days 0). Check the clock. We try again in 23 h"
     geckon https behind.test >/dev/null 2>&1
     same "then we do not ask again and again" "$(asked 'issued behind.test')" 1
     same "the authority learns about another e-mail" "$(asked 'account mailto:new@shop.test')" 1
@@ -481,11 +485,11 @@ https() {
     same "nobody has asked the authority about these two" "$(asked '.*later.test') $(asked '.*nowhere.test')" "0 0"
     same "http works meanwhile" "$(word 1 "$(over_http refused.test)") $(word 1 "$(over_http later.test)")" "200 200"
     sed 's/^[0-9.]* later.test$/127.0.0.1 later.test/' /etc/hosts >"$WORK/names" && cat "$WORK/names" >/etc/hosts
-    has "a command asks at once when the name has been changed" "$(geckon https later.test)" "later.test: certificate until $(in_days 90)"
+    has "a command asks at once when the name has been changed" "$(geckon https later.test)" "later.test: certificate until $(ends later.test)"
     same "and the site works" "$(code later.test)" 200
     site busy busy.test
     wait_for 20 heard elsewhere "asked busy.test"
-    has "the same when geckon is just looking where the name leads" "$(geckon https busy.test)" "busy.test: certificate until $(in_days 90)"
+    has "the same when geckon is just looking where the name leads" "$(geckon https busy.test)" "busy.test: certificate until $(ends busy.test)"
     geckon https shop.test >/dev/null
     same "nobody asks for another certificate while this one is fresh" "$(asked 'issued shop.test')" 1
     site slow slow.test
@@ -499,19 +503,20 @@ https() {
     echo "-- https: when the time runs out"
     folder=$GECKON_HOME/https/localhost:28490
     docker exec visitor node /tests/authority.js /work soon.test -61 29 >"$folder/soon.test.pem"
+    yesterday=$(in_days -1)
     docker exec visitor node /tests/authority.js /work old.test -90 -1 >"$folder/old.test.pem"
     site soon soon.test
-    wait_for 20 told "soon.test .*certificate until $(in_days 90)"
+    wait_for 20 renewed soon.test
     same "when a third of its time is left, there is a new one" "$(asked 'issued soon.test')" 1
     docker stop -t 0 authority >/dev/null
     site old old.test
     wait_for 20 told "old.test .*there is no new one"
     has "one has expired, and the authority does not answer" "$(line old.test)" \
-        "the certificate has expired on $(in_days -1), and there is no new one: cannot talk to localhost:28490"
+        "the certificate has expired on $yesterday, and there is no new one: cannot talk to localhost:28490"
     same "visitors see that, and http does not lead there" "$(visitor handshake old.test) $(word 1 "$(over_http old.test)")" "DNS:old.test expired 200"
     docker start authority >/dev/null
     wait_for 10 authority_is_back
-    has "the authority is back" "$(geckon https old.test)" "old.test: certificate until $(in_days 90)"
+    has "the authority is back" "$(geckon https old.test)" "old.test: certificate until $(ends old.test)"
     same "and the site works again" "$(code old.test)" 200
     break_off
     alone squatter hold 443
