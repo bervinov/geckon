@@ -783,6 +783,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(target_os = "linux")]
     use std::sync::mpsc;
     use std::sync::{Arc, Mutex};
     use std::thread;
@@ -1158,45 +1159,26 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn many_share_the_time() {
         use super::super::super::READY;
-        let typical = |ready| {
+        // Everything is there from the beginning, so how much is taken doesn't depend on the speed of this Mac.
+        let taken = |ready| {
+            let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x410000)]).unwrap();
+            let ring = VirtQueue::new(GuestAddress(0), &mem, 64);
+            let (mut proxy, _geckon) = connection(&mem, &ring, 64, 4096);
+            let (near, mut program) = UnixStream::pair().unwrap();
+            setsockopt(&program, sockopt::SndBuf, &(256 << 10)).unwrap();
+            program.set_nonblocking(true).unwrap();
+            program.write_all(&[0; 256 << 10]).unwrap();
+            let socket = std::mem::replace(&mut proxy.fd, near.into());
+            proxy.relay = Some(super::super::Relay { socket, told: Cell::new(0) });
             READY.store(ready, Ordering::Relaxed);
-            let mut times: Vec<_> = (0..21)
-                .map(|_| {
-                    let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x410000)]).unwrap();
-                    let ring = VirtQueue::new(GuestAddress(0), &mem, 64);
-                    let (mut proxy, _geckon) = connection(&mem, &ring, 64, 4096);
-                    let (near, mut program) = UnixStream::pair().unwrap();
-                    let socket = std::mem::replace(&mut proxy.fd, near.into());
-                    proxy.relay = Some(super::super::Relay { socket, told: Cell::new(0) });
-                    // It writes a little faster than anybody would wait for it.
-                    let (first, wrote) = mpsc::channel();
-                    let writer = thread::spawn(move || {
-                        while program.write_all(&[0; 8192]).is_ok() {
-                            let _ = first.send(());
-                            let begin = Instant::now();
-                            while begin.elapsed() < Duration::from_micros(15) {
-                                std::hint::spin_loop();
-                            }
-                        }
-                    });
-                    // On a busy Mac the thread may need longer than that to start.
-                    wrote.recv().unwrap();
-                    thread::sleep(Duration::from_millis(1));
-                    let begin = Instant::now();
-                    assert!(recv_many(&mut proxy));
-                    let time = begin.elapsed();
-                    drop(proxy);
-                    writer.join().unwrap();
-                    time
-                })
-                .collect();
-            times.sort();
-            times[times.len() / 2]
+            assert!(recv_many(&mut proxy));
+            READY.store(1, Ordering::Relaxed);
+            proxy.rx_cnt.0
         };
-        // Other programs on this Mac may spoil a try, so there are a few.
-        let tries: Vec<_> = (0..5).map(|_| (typical(1), typical(32))).collect();
-        READY.store(1, Ordering::Relaxed);
-        assert!(tries.iter().any(|&(alone, crowd)| crowd < alone / 3), "{tries:?}");
+        assert_eq!(taken(200_000), 16 << 10, "one read when there is no time at all");
+        // macOS may stop the thread on the way, so there are a few tries.
+        let alone: Vec<_> = (0..9).map(|_| taken(1)).collect();
+        assert!(alone.contains(&(256 << 10)), "{alone:?}");
     }
 
     #[test]

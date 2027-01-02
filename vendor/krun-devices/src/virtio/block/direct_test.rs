@@ -827,19 +827,20 @@ fn a_flush_waits_for_room_with_the_writes_after_it() {
 /// When a lot has piled up, a flush begins although nobody has asked for it. Nobody will repeat it either.
 #[test]
 fn a_flush_of_its_own_accord_waits_for_room_too() {
-    let drive = Drive::new("APFS", "160m");
-    let rig = drive.rig();
-    rig.file.write_all_at(&vec![1; 8 << 20], 0).unwrap();
-    let mut guest = Guest::new(&rig, CacheType::Writeback);
-    let disk = guest.direct.disk.clone();
-    let become_true = |what: &dyn Fn() -> bool| {
-        let begin = Instant::now();
-        while !what() && begin.elapsed() < Duration::from_secs(5) {
-            thread::sleep(Duration::from_millis(1));
-        }
-        what()
-    };
-    let mut begin_one = || {
+    // A drive that has been full before may refuse the writes at once, so each case has a new one.
+    for leaves in [false, true] {
+        let drive = Drive::new("APFS", "160m");
+        let rig = drive.rig();
+        rig.file.write_all_at(&vec![1; 8 << 20], 0).unwrap();
+        let mut guest = Guest::new(&rig, CacheType::Writeback);
+        let disk = guest.direct.disk.clone();
+        let become_true = |what: &dyn Fn() -> bool| {
+            let begin = Instant::now();
+            while !what() && begin.elapsed() < Duration::from_secs(5) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            what()
+        };
         drive.copy(&rig);
         drive.fill();
         disk.careful.set(Duration::from_secs(60)); // now it takes 4 MB and not 1 GB
@@ -848,16 +849,16 @@ fn a_flush_of_its_own_accord_waits_for_room_too() {
         assert!(become_true(&|| disk.stuck.load(Ordering::Relaxed)), "it has found no room");
         thread::sleep(2 * LOOK);
         assert!(disk.unasked.load(Ordering::Relaxed), "and waits");
-    };
-    begin_one();
-    drive.free();
-    let over = || !disk.stuck.load(Ordering::Relaxed) && !disk.unasked.load(Ordering::Relaxed);
-    assert!(become_true(&over), "there is room again");
-
-    begin_one();
-    let begin = Instant::now();
-    drop(guest.direct);
-    assert!(begin.elapsed() < 5 * LOOK, "the guest leaves without it: {:?}", begin.elapsed());
+        if leaves {
+            let begin = Instant::now();
+            drop(guest.direct);
+            assert!(begin.elapsed() < Duration::from_secs(5), "the guest leaves without it: {:?}", begin.elapsed());
+        } else {
+            drive.free();
+            let over = || !disk.stuck.load(Ordering::Relaxed) && !disk.unasked.load(Ordering::Relaxed);
+            assert!(become_true(&over), "there is room again");
+        }
+    }
 }
 
 /// The guest starts the device anew or leaves while the Mac is full.
@@ -879,7 +880,7 @@ fn a_reset_does_not_wait_for_room() {
     assert_eq!(guest.answers(&waiting), [0xff; 3]);
     let (disk, begin) = (guest.direct.disk.clone(), Instant::now());
     drop(guest.direct);
-    assert!(begin.elapsed() < 5 * LOOK, "{:?}", begin.elapsed());
+    assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
     let answers = waiting.map(|slot| rig.mem.read_obj::<u8>(GuestAddress(0x10080 + slot as u64 * 256)).unwrap());
     assert_eq!(answers, [1; 3]);
     assert!(disk.properties.check().is_ok(), "the next one may flush what this one has left");

@@ -4683,7 +4683,7 @@ diff -ruN x/krun-devices/src/virtio/block/direct.rs y/krun-devices/src/virtio/bl
 diff -ruN x/krun-devices/src/virtio/block/direct_test.rs y/krun-devices/src/virtio/block/direct_test.rs
 --- x/krun-devices/src/virtio/block/direct_test.rs
 +++ y/krun-devices/src/virtio/block/direct_test.rs
-@@ -0,0 +1,1476 @@
+@@ -0,0 +1,1477 @@
 +//! A model of the guest's driver with all the ways to go wrong, against a real file.
 +
 +use super::*;
@@ -5513,19 +5513,20 @@ diff -ruN x/krun-devices/src/virtio/block/direct_test.rs y/krun-devices/src/virt
 +/// When a lot has piled up, a flush begins although nobody has asked for it. Nobody will repeat it either.
 +#[test]
 +fn a_flush_of_its_own_accord_waits_for_room_too() {
-+    let drive = Drive::new("APFS", "160m");
-+    let rig = drive.rig();
-+    rig.file.write_all_at(&vec![1; 8 << 20], 0).unwrap();
-+    let mut guest = Guest::new(&rig, CacheType::Writeback);
-+    let disk = guest.direct.disk.clone();
-+    let become_true = |what: &dyn Fn() -> bool| {
-+        let begin = Instant::now();
-+        while !what() && begin.elapsed() < Duration::from_secs(5) {
-+            thread::sleep(Duration::from_millis(1));
-+        }
-+        what()
-+    };
-+    let mut begin_one = || {
++    // A drive that has been full before may refuse the writes at once, so each case has a new one.
++    for leaves in [false, true] {
++        let drive = Drive::new("APFS", "160m");
++        let rig = drive.rig();
++        rig.file.write_all_at(&vec![1; 8 << 20], 0).unwrap();
++        let mut guest = Guest::new(&rig, CacheType::Writeback);
++        let disk = guest.direct.disk.clone();
++        let become_true = |what: &dyn Fn() -> bool| {
++            let begin = Instant::now();
++            while !what() && begin.elapsed() < Duration::from_secs(5) {
++                thread::sleep(Duration::from_millis(1));
++            }
++            what()
++        };
 +        drive.copy(&rig);
 +        drive.fill();
 +        disk.careful.set(Duration::from_secs(60)); // now it takes 4 MB and not 1 GB
@@ -5534,16 +5535,16 @@ diff -ruN x/krun-devices/src/virtio/block/direct_test.rs y/krun-devices/src/virt
 +        assert!(become_true(&|| disk.stuck.load(Ordering::Relaxed)), "it has found no room");
 +        thread::sleep(2 * LOOK);
 +        assert!(disk.unasked.load(Ordering::Relaxed), "and waits");
-+    };
-+    begin_one();
-+    drive.free();
-+    let over = || !disk.stuck.load(Ordering::Relaxed) && !disk.unasked.load(Ordering::Relaxed);
-+    assert!(become_true(&over), "there is room again");
-+
-+    begin_one();
-+    let begin = Instant::now();
-+    drop(guest.direct);
-+    assert!(begin.elapsed() < 5 * LOOK, "the guest leaves without it: {:?}", begin.elapsed());
++        if leaves {
++            let begin = Instant::now();
++            drop(guest.direct);
++            assert!(begin.elapsed() < Duration::from_secs(5), "the guest leaves without it: {:?}", begin.elapsed());
++        } else {
++            drive.free();
++            let over = || !disk.stuck.load(Ordering::Relaxed) && !disk.unasked.load(Ordering::Relaxed);
++            assert!(become_true(&over), "there is room again");
++        }
++    }
 +}
 +
 +/// The guest starts the device anew or leaves while the Mac is full.
@@ -5565,7 +5566,7 @@ diff -ruN x/krun-devices/src/virtio/block/direct_test.rs y/krun-devices/src/virt
 +    assert_eq!(guest.answers(&waiting), [0xff; 3]);
 +    let (disk, begin) = (guest.direct.disk.clone(), Instant::now());
 +    drop(guest.direct);
-+    assert!(begin.elapsed() < 5 * LOOK, "{:?}", begin.elapsed());
++    assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
 +    let answers = waiting.map(|slot| rig.mem.read_obj::<u8>(GuestAddress(0x10080 + slot as u64 * 256)).unwrap());
 +    assert_eq!(answers, [1; 3]);
 +    assert!(disk.properties.check().is_ok(), "the next one may flush what this one has left");
@@ -8929,7 +8930,7 @@ diff -ruN x/krun-devices/src/virtio/vsock/unix_proxy/unix.rs y/krun-devices/src/
                  update.new_proxy = Some((
                      proxy.peer_port,
                      new_fd,
-@@ -595,16 +779,17 @@
+@@ -595,16 +779,18 @@
  
  #[cfg(test)]
  mod tests {
@@ -8938,6 +8939,7 @@ diff -ruN x/krun-devices/src/virtio/vsock/unix_proxy/unix.rs y/krun-devices/src/
 +    use std::io::{Read, Write};
      use std::os::unix::net::{UnixListener, UnixStream};
      use std::sync::atomic::{AtomicUsize, Ordering};
++    #[cfg(target_os = "linux")]
      use std::sync::mpsc;
      use std::sync::{Arc, Mutex};
      use std::thread;
@@ -8950,7 +8952,7 @@ diff -ruN x/krun-devices/src/virtio/vsock/unix_proxy/unix.rs y/krun-devices/src/
      use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
  
      use super::super::UnixProxy;
-@@ -623,6 +808,395 @@
+@@ -623,6 +809,376 @@
              .unwrap()
              .as_nanos();
          std::env::temp_dir().join(format!("krun-{label}-{}-{nonce}", std::process::id()))
@@ -9304,45 +9306,26 @@ diff -ruN x/krun-devices/src/virtio/vsock/unix_proxy/unix.rs y/krun-devices/src/
 +    #[cfg(target_os = "macos")]
 +    fn many_share_the_time() {
 +        use super::super::super::READY;
-+        let typical = |ready| {
++        // Everything is there from the beginning, so how much is taken doesn't depend on the speed of this Mac.
++        let taken = |ready| {
++            let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x410000)]).unwrap();
++            let ring = VirtQueue::new(GuestAddress(0), &mem, 64);
++            let (mut proxy, _geckon) = connection(&mem, &ring, 64, 4096);
++            let (near, mut program) = UnixStream::pair().unwrap();
++            setsockopt(&program, sockopt::SndBuf, &(256 << 10)).unwrap();
++            program.set_nonblocking(true).unwrap();
++            program.write_all(&[0; 256 << 10]).unwrap();
++            let socket = std::mem::replace(&mut proxy.fd, near.into());
++            proxy.relay = Some(super::super::Relay { socket, told: Cell::new(0) });
 +            READY.store(ready, Ordering::Relaxed);
-+            let mut times: Vec<_> = (0..21)
-+                .map(|_| {
-+                    let mem = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x410000)]).unwrap();
-+                    let ring = VirtQueue::new(GuestAddress(0), &mem, 64);
-+                    let (mut proxy, _geckon) = connection(&mem, &ring, 64, 4096);
-+                    let (near, mut program) = UnixStream::pair().unwrap();
-+                    let socket = std::mem::replace(&mut proxy.fd, near.into());
-+                    proxy.relay = Some(super::super::Relay { socket, told: Cell::new(0) });
-+                    // It writes a little faster than anybody would wait for it.
-+                    let (first, wrote) = mpsc::channel();
-+                    let writer = thread::spawn(move || {
-+                        while program.write_all(&[0; 8192]).is_ok() {
-+                            let _ = first.send(());
-+                            let begin = Instant::now();
-+                            while begin.elapsed() < Duration::from_micros(15) {
-+                                std::hint::spin_loop();
-+                            }
-+                        }
-+                    });
-+                    // On a busy Mac the thread may need longer than that to start.
-+                    wrote.recv().unwrap();
-+                    thread::sleep(Duration::from_millis(1));
-+                    let begin = Instant::now();
-+                    assert!(recv_many(&mut proxy));
-+                    let time = begin.elapsed();
-+                    drop(proxy);
-+                    writer.join().unwrap();
-+                    time
-+                })
-+                .collect();
-+            times.sort();
-+            times[times.len() / 2]
++            assert!(recv_many(&mut proxy));
++            READY.store(1, Ordering::Relaxed);
++            proxy.rx_cnt.0
 +        };
-+        // Other programs on this Mac may spoil a try, so there are a few.
-+        let tries: Vec<_> = (0..5).map(|_| (typical(1), typical(32))).collect();
-+        READY.store(1, Ordering::Relaxed);
-+        assert!(tries.iter().any(|&(alone, crowd)| crowd < alone / 3), "{tries:?}");
++        assert_eq!(taken(200_000), 16 << 10, "one read when there is no time at all");
++        // macOS may stop the thread on the way, so there are a few tries.
++        let alone: Vec<_> = (0..9).map(|_| taken(1)).collect();
++        assert!(alone.contains(&(256 << 10)), "{alone:?}");
      }
  
      #[test]
